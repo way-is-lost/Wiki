@@ -3,6 +3,7 @@ build/
 .cache/
 compile_commands.json
 CMakeUserPresets.json
+.vs/
 
 # Raw & processed Wikipedia datasets (large local artifacts)
 data/raw/
@@ -14,3 +15,6 @@ data/processed_*/
 *.db-shm
 *.xml
 *.bz2
+
+spec.md
+AGENTS.md
