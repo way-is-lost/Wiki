@@ -1,0 +1,75 @@
+#pragma once
+
+#include "core/types.hpp"
+#include "storage/mapped_graph_store.hpp"
+#include "ui/theme/theme_palette.hpp"
+
+#include <QOpenGLFunctions_3_3_Core>
+#include <QOpenGLWidget>
+
+#include <cstdint>
+#include <memory>
+#include <span>
+
+class QEvent;
+class QMouseEvent;
+class QWheelEvent;
+
+namespace wiki::ui::graph {
+
+enum class ColorMode : std::uint8_t {
+    Community = 0,
+    Category = 1,
+    StructuralClass = 2,
+    HopDistance = 3,
+};
+
+enum class NodeSizingMode : std::uint8_t {
+    DegreeScaled = 0,
+    Uniform = 1,
+};
+
+class GraphViewport : public QOpenGLWidget, protected QOpenGLFunctions_3_3_Core {
+    Q_OBJECT
+
+public:
+    explicit GraphViewport(QWidget* parent = nullptr);
+    ~GraphViewport() override;
+
+    void setDataset(const storage::MappedGraphStore* store);
+    void setTheme(const theme::ThemePalette& palette);
+    void setColorMode(ColorMode mode);
+    void setNodeSizingMode(NodeSizingMode mode);
+    void setStructuralClassMask(std::uint8_t bitmask);
+    void setSelectedNode(core::DocId doc_id, bool animate_focus = true);
+    void setHighlightPath(std::span<const core::DocId> optimal_path,
+                          std::span<const core::DocId> player_trail = {});
+    void setHopDistances(std::span<const std::uint8_t> distances);
+    void resetView();
+
+    [[nodiscard]] ColorMode colorMode() const noexcept;
+    [[nodiscard]] NodeSizingMode nodeSizingMode() const noexcept;
+    [[nodiscard]] std::uint8_t structuralClassMask() const noexcept;
+    [[nodiscard]] core::DocId selectedNode() const noexcept;
+
+signals:
+    void nodeSelected(std::uint32_t doc_id);
+    void nodeHovered(std::uint32_t doc_id);
+
+protected:
+    void initializeGL() override;
+    void resizeGL(int w, int h) override;
+    void paintGL() override;
+
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
+    void wheelEvent(QWheelEvent* event) override;
+    void leaveEvent(QEvent* event) override;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace wiki::ui::graph

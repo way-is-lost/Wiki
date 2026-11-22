@@ -283,8 +283,11 @@ endif()
 # ---------------------------------------------------------------------------
 if(TARGET wiki_storage AND TARGET wiki_theme AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/main.cpp")
     add_executable(wiki_app
+        src/ui/graph/spatial_index.hpp
         src/ui/graph/spatial_index.cpp
+        src/ui/graph/graph_viewport.hpp
         src/ui/graph/graph_viewport.cpp
+        src/ui/main_window.hpp
         src/ui/main_window.cpp
         src/ui/main.cpp
     )
@@ -391,6 +394,9 @@ if(BUILD_TESTING)
                 nlohmann_json::nlohmann_json
                 Catch2::Catch2WithMain
         )
+        if(OpenMP_CXX_FOUND)
+            target_link_libraries(test_wikitext_and_etl PRIVATE OpenMP::OpenMP_CXX)
+        endif()
         wiki_deploy_runtime_deps(test_wikitext_and_etl FALSE)
         wiki_register_test(test_wikitext_and_etl)
     endif()
