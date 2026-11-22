@@ -5,9 +5,14 @@
 #include "ui/graph/spatial_index.hpp"
 
 #include <QEvent>
+#include <QFont>
+#include <QFontMetricsF>
 #include <QMouseEvent>
 #include <QOpenGLContext>
+#include <QPainter>
+#include <QPen>
 #include <QPointF>
+#include <QRectF>
 #include <QString>
 #include <QTimer>
 #include <QToolTip>
@@ -41,6 +46,10 @@ constexpr float kFocusMinZoom = 12.0f;
 
 constexpr std::size_t kMaxSelectedEdges = 1500u;
 constexpr std::size_t kMaxTotalEdgesPerFrame = 6000u;
+constexpr std::size_t kMaxBackboneEdges = 5000u;
+constexpr std::size_t kMaxTopLabelHubs = 300u;
+constexpr std::size_t kMaxRenderedLabels = 24u;
+constexpr double kLabelPaddingPx = 8.0;
 
 constexpr std::uint32_t kOnPathBit = 1u << 26u;
 constexpr std::uint32_t kOnRaceBit = 1u << 27u;
@@ -67,6 +76,36 @@ struct EdgeInstanceGpu {
 };
 
 static_assert(sizeof(EdgeInstanceGpu) == 28);
+
+struct BackboneEdgeGpu {
+    float x0 = 0.0f;
+    float y0 = 0.0f;
+    float x1 = 0.0f;
+    float y1 = 0.0f;
+    std::uint32_t meta0 = 0u;
+    std::uint32_t meta1 = 0u;
+};
+
+static_assert(sizeof(BackboneEdgeGpu) == 24);
+
+struct BackboneCandidate {
+    float score = 0.0f;
+    core::DocId a = 0u;
+    core::DocId b = 0u;
+};
+
+// Strict weak ordering where true means lhs has higher salience than rhs.
+// Used with std::push_heap / std::pop_heap so the lowest-salience candidate sits at front().
+[[nodiscard]] bool isBetterBackbone(const BackboneCandidate& lhs,
+                                    const BackboneCandidate& rhs) noexcept {
+    if (lhs.score != rhs.score) {
+        return lhs.score > rhs.score;
+    }
+    if (lhs.a != rhs.a) {
+        return lhs.a < rhs.a;
+    }
+    return lhs.b < rhs.b;
+}
 
 constexpr std::array<float, 8> kUnitQuadVertices = {
     -1.0f, -1.0f,
@@ -396,6 +435,280 @@ void main() {
 }
 )glsl";
 
+constexpr const char* kBackboneVertexShader = R"glsl(
+#version 330 core
+
+layout(location = 0) in vec2 a_corner;
+layout(location = 1) in vec2 a_p0;
+layout(location = 2) in vec2 a_p1;
+layout(location = 3) in uint a_meta0;
+layout(location = 4) in uint a_meta1;
+
+layout(std140) uniform ThemeBlock {
+    vec4 u_canvas_bg;
+    vec4 u_node_default;
+    vec4 u_node_selected;
+    vec4 u_node_hover;
+    vec4 u_edge_outgoing;
+    vec4 u_edge_incoming;
+    vec4 u_edge_mutual;
+    vec4 u_edge_path;
+    vec4 u_edge_race;
+    vec4 u_params;
+    vec4 u_categories[13];
+    vec4 u_structural_classes[7];
+};
+
+uniform vec2 u_camera_center;
+uniform vec2 u_world_to_ndc;
+uniform vec2 u_px_to_ndc;
+uniform vec2 u_viewport_px;
+uniform uint u_color_mode;
+uniform uint u_structural_mask;
+uniform uint u_has_selection;
+
+out float v_perp_px;
+out float v_half_w_px;
+out vec4 v_color;
+
+vec3 resolveEndpointColor(uint meta) {
+    uint comm_id = meta & 0xFFFFu;
+    uint cat_id = (meta >> 16u) & 0x1Fu;
+    uint s_cls = (meta >> 21u) & 7u;
+    vec3 col = u_node_default.rgb;
+    if (u_color_mode == 0u) {
+        col = u_categories[1u + (comm_id % 12u)].rgb;
+    } else if (u_color_mode == 1u) {
+        col = u_categories[min(cat_id, 12u)].rgb;
+    } else if (u_color_mode == 2u) {
+        col = u_structural_classes[min(s_cls, 6u)].rgb;
+    }
+    return mix(col, u_node_default.rgb, 0.48);
+}
+
+void main() {
+    uint s_cls0 = (a_meta0 >> 21u) & 7u;
+    uint s_cls1 = (a_meta1 >> 21u) & 7u;
+    if (((u_structural_mask >> s_cls0) & 1u) == 0u ||
+        ((u_structural_mask >> s_cls1) & 1u) == 0u) {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        v_perp_px = 0.0;
+        v_half_w_px = 0.0;
+        v_color = vec4(0.0);
+        return;
+    }
+
+    vec2 ndc0 = (a_p0 - u_camera_center) * u_world_to_ndc;
+    vec2 ndc1 = (a_p1 - u_camera_center) * u_world_to_ndc;
+    vec2 delta_px = (ndc1 - ndc0) * 0.5 * u_viewport_px;
+    float seg_len = length(delta_px);
+    if (seg_len < 0.75) {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        v_perp_px = 0.0;
+        v_half_w_px = 0.0;
+        v_color = vec4(0.0);
+        return;
+    }
+
+    vec2 dir = delta_px / seg_len;
+    vec2 perp = vec2(-dir.y, dir.x);
+    float half_w = 0.50;
+    float pad_half_w = half_w + 0.90;
+
+    float t = a_corner.x * 0.5 + 0.5;
+    vec2 ndc_pos = mix(ndc0, ndc1, t) + perp * (a_corner.y * pad_half_w) * u_px_to_ndc;
+    gl_Position = vec4(ndc_pos, 0.0, 1.0);
+
+    vec3 col0 = resolveEndpointColor(a_meta0);
+    vec3 col1 = resolveEndpointColor(a_meta1);
+    float alpha = (u_params.x > 0.5) ? 0.09 : 0.11;
+    if (u_has_selection != 0u) {
+        alpha *= 0.72;
+    }
+
+    v_perp_px = a_corner.y * pad_half_w;
+    v_half_w_px = half_w;
+    v_color = vec4(mix(col0, col1, t), alpha);
+}
+)glsl";
+
+constexpr const char* kBackboneFragmentShader = R"glsl(
+#version 330 core
+
+in float v_perp_px;
+in float v_half_w_px;
+in vec4 v_color;
+
+out vec4 frag_color;
+
+void main() {
+    float aa = max(fwidth(v_perp_px), 0.45);
+    float cov = 1.0 - smoothstep(v_half_w_px - aa, v_half_w_px + aa, abs(v_perp_px));
+    if (cov <= 0.004) {
+        discard;
+    }
+    frag_color = vec4(v_color.rgb, v_color.a * cov);
+}
+)glsl";
+
+constexpr const char* kGlowVertexShader = R"glsl(
+#version 330 core
+
+layout(location = 0) in vec2 a_corner;
+layout(location = 1) in vec2 a_pos;
+layout(location = 2) in float a_degree_norm;
+layout(location = 3) in uint a_packed_meta;
+layout(location = 4) in uint a_hop_distance;
+
+layout(std140) uniform ThemeBlock {
+    vec4 u_canvas_bg;
+    vec4 u_node_default;
+    vec4 u_node_selected;
+    vec4 u_node_hover;
+    vec4 u_edge_outgoing;
+    vec4 u_edge_incoming;
+    vec4 u_edge_mutual;
+    vec4 u_edge_path;
+    vec4 u_edge_race;
+    vec4 u_params;
+    vec4 u_categories[13];
+    vec4 u_structural_classes[7];
+};
+
+uniform vec2 u_camera_center;
+uniform vec2 u_world_to_ndc;
+uniform vec2 u_px_to_ndc;
+uniform float u_zoom;
+uniform uint u_color_mode;
+uniform uint u_sizing_mode;
+uniform uint u_structural_mask;
+uniform uint u_selected_id;
+uniform uint u_hovered_id;
+uniform uint u_has_selection;
+
+out vec2 v_uv;
+out vec4 v_halo_color;
+
+void main() {
+    uint s_cls = (a_packed_meta >> 21u) & 7u;
+    uint vis_bit = (a_packed_meta >> 24u) & 1u;
+    if (vis_bit == 0u || ((u_structural_mask >> s_cls) & 1u) == 0u) {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        v_uv = vec2(0.0);
+        v_halo_color = vec4(0.0);
+        return;
+    }
+
+    uint doc_id = uint(gl_InstanceID);
+    uint on_path = (a_packed_meta >> 26u) & 1u;
+    uint on_race = (a_packed_meta >> 27u) & 1u;
+    bool is_selected = (doc_id == u_selected_id);
+    bool is_hovered = (doc_id == u_hovered_id);
+
+    if (a_degree_norm <= 0.25 && !is_selected && !is_hovered &&
+        on_path == 0u && on_race == 0u) {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        v_uv = vec2(0.0);
+        v_halo_color = vec4(0.0);
+        return;
+    }
+
+    uint comm_id = a_packed_meta & 0xFFFFu;
+    uint cat_id = (a_packed_meta >> 16u) & 0x1Fu;
+    uint in_lcc = (a_packed_meta >> 25u) & 1u;
+
+    float zoom_boost = clamp(pow(max(u_zoom, 0.25), 0.24), 0.75, 2.25);
+    float base_r = (u_sizing_mode == 0u)
+                       ? mix(2.1, 9.2, pow(clamp(a_degree_norm, 0.0, 1.0), 0.72))
+                       : 3.1;
+    if (in_lcc == 0u && u_sizing_mode == 0u) {
+        base_r = max(base_r * 0.85, 1.8);
+    }
+    float r_px = base_r * zoom_boost;
+
+    vec3 halo_rgb = u_node_default.rgb;
+    if (u_color_mode == 0u) {
+        halo_rgb = u_categories[1u + (comm_id % 12u)].rgb;
+    } else if (u_color_mode == 1u) {
+        halo_rgb = u_categories[min(cat_id, 12u)].rgb;
+    } else if (u_color_mode == 2u) {
+        halo_rgb = u_structural_classes[min(s_cls, 6u)].rgb;
+    } else {
+        if (a_hop_distance == 0u) {
+            halo_rgb = u_node_selected.rgb;
+        } else if (a_hop_distance == 1u) {
+            halo_rgb = u_edge_outgoing.rgb;
+        } else if (a_hop_distance == 2u) {
+            halo_rgb = u_edge_race.rgb;
+        } else if (a_hop_distance == 3u) {
+            halo_rgb = u_edge_incoming.rgb;
+        } else if (a_hop_distance <= 10u) {
+            halo_rgb = u_edge_mutual.rgb;
+        }
+    }
+
+    float hub_t = clamp((a_degree_norm - 0.25) / 0.75, 0.0, 1.0);
+    float halo_alpha = mix(0.16, 0.32, hub_t);
+    float halo_r_px = r_px * mix(2.2, 2.9, hub_t) + 3.0;
+
+    if (u_color_mode == 3u && a_hop_distance > 10u) {
+        halo_alpha *= 0.18;
+    } else if (u_has_selection != 0u) {
+        halo_alpha *= 0.75;
+    }
+
+    if (on_path != 0u) {
+        halo_rgb = u_edge_path.rgb;
+        halo_alpha = 0.34;
+        halo_r_px = max(r_px * 2.7, 15.0);
+    }
+    if (on_race != 0u) {
+        halo_rgb = u_edge_race.rgb;
+        halo_alpha = 0.34;
+        halo_r_px = max(r_px * 2.7, 15.0);
+    }
+    if (is_hovered) {
+        halo_rgb = u_node_hover.rgb;
+        halo_alpha = 0.45;
+        halo_r_px = max(r_px * 3.0, 18.0);
+    }
+    if (is_selected) {
+        halo_rgb = u_node_selected.rgb;
+        halo_alpha = 0.45;
+        halo_r_px = max(r_px * 3.2, 22.0);
+    }
+
+    vec2 ndc_center = (a_pos - u_camera_center) * u_world_to_ndc;
+    vec2 ndc_offset = a_corner * halo_r_px * u_px_to_ndc;
+    gl_Position = vec4(ndc_center + ndc_offset, 0.0, 1.0);
+
+    v_uv = a_corner;
+    v_halo_color = vec4(halo_rgb, halo_alpha);
+}
+)glsl";
+
+constexpr const char* kGlowFragmentShader = R"glsl(
+#version 330 core
+
+in vec2 v_uv;
+in vec4 v_halo_color;
+
+out vec4 frag_color;
+
+void main() {
+    float d = length(v_uv);
+    if (d >= 1.0) {
+        discard;
+    }
+    float falloff = exp(-3.4 * d * d) * (1.0 - smoothstep(0.75, 1.0, d));
+    float alpha = v_halo_color.a * falloff;
+    if (alpha <= 0.002) {
+        discard;
+    }
+    frag_color = vec4(v_halo_color.rgb, alpha);
+}
+)glsl";
+
 [[nodiscard]] std::uint32_t packNodeMeta(const core::NodeMeta& meta) noexcept {
     const std::uint32_t comm = static_cast<std::uint32_t>(meta.community_id) & 0xFFFFu;
     const std::uint32_t cat =
@@ -434,8 +747,13 @@ struct GraphViewport::Impl {
     std::vector<core::DocId> player_trail;
     std::vector<std::uint8_t> hop_distances;
     std::vector<std::uint8_t> visible_mask;
+    std::vector<core::DocId> top_label_hubs;
     std::vector<NodeInstanceGpu> nodes_staging;
     std::vector<EdgeInstanceGpu> edges_staging;
+    std::vector<BackboneEdgeGpu> backbone_staging;
+
+    bool show_labels = true;
+    QString label_font_family = QStringLiteral("IBM Plex Sans");
 
     float bounds_min_x = -1.5f;
     float bounds_min_y = -1.5f;
@@ -459,6 +777,7 @@ struct GraphViewport::Impl {
     bool hops_gpu_dirty = false;
     bool theme_dirty = true;
     bool edges_dirty = false;
+    bool backbone_dirty = false;
 
     GLuint quad_vbo = 0u;
     GLuint theme_ubo = 0u;
@@ -468,6 +787,13 @@ struct GraphViewport::Impl {
     GLuint node_instance_vbo = 0u;
     GLuint hop_vbo = 0u;
     GLsizei node_gpu_count = 0;
+
+    GLuint glow_program = 0u;
+
+    GLuint backbone_program = 0u;
+    GLuint backbone_vao = 0u;
+    GLuint backbone_vbo = 0u;
+    GLsizei backbone_gpu_count = 0;
 
     GLuint edge_program = 0u;
     GLuint edge_vao = 0u;
@@ -484,6 +810,25 @@ struct GraphViewport::Impl {
     GLint u_node_selected_id = -1;
     GLint u_node_hovered_id = -1;
     GLint u_node_has_selection = -1;
+
+    GLint u_glow_camera_center = -1;
+    GLint u_glow_world_to_ndc = -1;
+    GLint u_glow_px_to_ndc = -1;
+    GLint u_glow_zoom = -1;
+    GLint u_glow_color_mode = -1;
+    GLint u_glow_sizing_mode = -1;
+    GLint u_glow_structural_mask = -1;
+    GLint u_glow_selected_id = -1;
+    GLint u_glow_hovered_id = -1;
+    GLint u_glow_has_selection = -1;
+
+    GLint u_backbone_camera_center = -1;
+    GLint u_backbone_world_to_ndc = -1;
+    GLint u_backbone_px_to_ndc = -1;
+    GLint u_backbone_viewport_px = -1;
+    GLint u_backbone_color_mode = -1;
+    GLint u_backbone_structural_mask = -1;
+    GLint u_backbone_has_selection = -1;
 
     GLint u_edge_camera_center = -1;
     GLint u_edge_world_to_ndc = -1;
@@ -665,6 +1010,284 @@ struct GraphViewport::Impl {
         }
     }
 
+    void rebuildBackboneAndTopHubs() {
+        backbone_staging.clear();
+        top_label_hubs.clear();
+        if (store == nullptr || !store->isLoaded()) {
+            backbone_dirty = true;
+            return;
+        }
+
+        const auto& graph = store->graph();
+        const auto& coords = store->layout().coords;
+        const std::uint32_t n = graph.nodeCount();
+        if (n == 0u || coords.size() != n || nodes_staging.size() != n) {
+            backbone_dirty = true;
+            return;
+        }
+
+        // Precompute top-300 nodes sorted by PageRank descending for collision-avoided LOD labels.
+        std::vector<core::DocId> ranked(n);
+        for (core::DocId i = 0u; i < n; ++i) {
+            ranked[i] = i;
+        }
+        const std::size_t hub_limit = std::min<std::size_t>(n, kMaxTopLabelHubs);
+        auto hub_cmp = [&graph](core::DocId lhs, core::DocId rhs) noexcept {
+            const auto& ma = graph.meta(lhs);
+            const auto& mb = graph.meta(rhs);
+            if (ma.pagerank_score != mb.pagerank_score) {
+                return ma.pagerank_score > mb.pagerank_score;
+            }
+            if (ma.in_degree != mb.in_degree) {
+                return ma.in_degree > mb.in_degree;
+            }
+            return lhs < rhs;
+        };
+        if (hub_limit < ranked.size()) {
+            std::ranges::partial_sort(
+                ranked.begin(),
+                ranked.begin() + static_cast<std::ptrdiff_t>(hub_limit),
+                ranked.end(),
+                hub_cmp);
+        } else {
+            std::ranges::sort(ranked, hub_cmp);
+        }
+        top_label_hubs.assign(
+            ranked.begin(),
+            ranked.begin() + static_cast<std::ptrdiff_t>(hub_limit));
+
+        // Select up to 5,000 highest-salience unique undirected edges deterministically.
+        std::vector<BackboneCandidate> heap;
+        heap.reserve(kMaxBackboneEdges);
+        for (core::DocId u = 0u; u < n; ++u) {
+            const core::Vec2f& pu = coords[u];
+            if (!std::isfinite(pu.x) || !std::isfinite(pu.y)) {
+                continue;
+            }
+            const auto& mu = graph.meta(u);
+            const float deg_u = nodes_staging[u].degree_norm;
+            for (const core::DocId v : graph.outNeighbors(u)) {
+                if (u == v || v >= n) {
+                    continue;
+                }
+                // Canonical deduplication: emit {u, v} once for each undirected pair.
+                if (u > v && graph.hasEdge(v, u)) {
+                    continue;
+                }
+                const core::Vec2f& pv = coords[v];
+                if (!std::isfinite(pv.x) || !std::isfinite(pv.y)) {
+                    continue;
+                }
+                const core::DocId a = std::min(u, v);
+                const core::DocId b = std::max(u, v);
+                const bool is_mutual = (u < v) && graph.hasEdge(v, u);
+                const auto& mv = graph.meta(v);
+                const float deg_v = nodes_staging[v].degree_norm;
+
+                const float hub_score = 0.45f * (deg_u + deg_v) + 1.50f * (deg_u * deg_v);
+                const float mutual_bonus = is_mutual ? 0.55f : 0.0f;
+                const float bridge_bonus = (mu.community_id != mv.community_id) ? 0.50f : 0.0f;
+                const float lcc_bonus =
+                    (mu.isInLargestComponent() && mv.isInLargestComponent()) ? 0.15f : 0.0f;
+
+                const BackboneCandidate cand{
+                    hub_score + mutual_bonus + bridge_bonus + lcc_bonus, a, b};
+
+                if (heap.size() < kMaxBackboneEdges) {
+                    heap.push_back(cand);
+                    std::push_heap(heap.begin(), heap.end(), isBetterBackbone);
+                } else if (isBetterBackbone(cand, heap.front())) {
+                    std::pop_heap(heap.begin(), heap.end(), isBetterBackbone);
+                    heap.back() = cand;
+                    std::push_heap(heap.begin(), heap.end(), isBetterBackbone);
+                }
+            }
+        }
+
+        // Draw weaker filaments first so strongest bridges sit cleanly on top.
+        std::ranges::sort(heap, [](const BackboneCandidate& lhs, const BackboneCandidate& rhs) {
+            return isBetterBackbone(rhs, lhs);
+        });
+
+        backbone_staging.reserve(heap.size());
+        for (const BackboneCandidate& c : heap) {
+            backbone_staging.push_back(BackboneEdgeGpu{
+                coords[c.a].x,
+                coords[c.a].y,
+                coords[c.b].x,
+                coords[c.b].y,
+                nodes_staging[c.a].packed_meta,
+                nodes_staging[c.b].packed_meta,
+            });
+        }
+        backbone_dirty = true;
+    }
+
+    void drawHubLabels(QWidget& target, float vw, float vh) const {
+        if (store == nullptr || !store->isLoaded()) {
+            return;
+        }
+        const auto& graph = store->graph();
+        const auto& coords = store->layout().coords;
+        const std::uint32_t n = graph.nodeCount();
+        if (n == 0u || coords.size() != n) {
+            return;
+        }
+
+        const float scale = std::max(zoom * computeBaseScale(vw, vh), 1e-5f);
+        const float zoom_boost = std::clamp(std::pow(std::max(zoom, 0.25f), 0.24f), 0.75f, 2.25f);
+
+        QFont hub_font(label_font_family);
+        hub_font.setPixelSize(10);
+        hub_font.setWeight(QFont::Medium);
+
+        QFont priority_font(label_font_family);
+        priority_font.setPixelSize(10);
+        priority_font.setWeight(QFont::DemiBold);
+
+        const QFontMetricsF hub_fm(hub_font);
+        const QFontMetricsF priority_fm(priority_font);
+
+        struct LabelCandidate {
+            core::DocId doc_id = core::kInvalidDocId;
+            bool is_priority = false;
+        };
+        std::vector<LabelCandidate> candidates;
+        candidates.reserve(top_label_hubs.size() + 2u);
+
+        if (graph.validDoc(selected_id) && isNodeVisible(selected_id)) {
+            candidates.push_back({selected_id, true});
+        }
+        if (graph.validDoc(hovered_id) && hovered_id != selected_id && isNodeVisible(hovered_id)) {
+            candidates.push_back({hovered_id, true});
+        }
+        for (const core::DocId hub_id : top_label_hubs) {
+            if (hub_id == selected_id || hub_id == hovered_id || !isNodeVisible(hub_id)) {
+                continue;
+            }
+            candidates.push_back({hub_id, false});
+        }
+
+        struct PlacedLabel {
+            QRectF rect;
+            QString text;
+            bool is_priority = false;
+        };
+        std::vector<QRectF> placed_rects;
+        std::vector<PlacedLabel> draw_list;
+        placed_rects.reserve(kMaxRenderedLabels);
+        draw_list.reserve(kMaxRenderedLabels);
+
+        const double view_w = static_cast<double>(vw);
+        const double view_h = static_cast<double>(vh);
+
+        for (const LabelCandidate& cand : candidates) {
+            if (draw_list.size() >= kMaxRenderedLabels) {
+                break;
+            }
+            const core::Vec2f& wp = coords[cand.doc_id];
+            if (!std::isfinite(wp.x) || !std::isfinite(wp.y)) {
+                continue;
+            }
+
+            const double sx =
+                0.5 * view_w + static_cast<double>(wp.x - center_x) * static_cast<double>(scale);
+            const double sy =
+                0.5 * view_h - static_cast<double>(wp.y - center_y) * static_cast<double>(scale);
+
+            if (sx < -40.0 || sx > view_w + 40.0 || sy < -30.0 || sy > view_h + 30.0) {
+                continue;
+            }
+
+            const float deg_norm = (cand.doc_id < nodes_staging.size())
+                                       ? nodes_staging[cand.doc_id].degree_norm
+                                       : 0.0f;
+            const float base_r =
+                (sizing_mode == NodeSizingMode::DegreeScaled)
+                    ? (2.1f + (9.2f - 2.1f) * std::pow(std::clamp(deg_norm, 0.0f, 1.0f), 0.72f))
+                    : 3.1f;
+            double r_px = static_cast<double>(base_r * zoom_boost);
+            if (cand.doc_id == selected_id) {
+                r_px = std::max(r_px * 1.50, 8.0);
+            } else if (cand.doc_id == hovered_id) {
+                r_px = std::max(r_px * 1.35, 6.8);
+            }
+
+            const std::string_view title_sv = graph.title(cand.doc_id);
+            if (title_sv.empty()) {
+                continue;
+            }
+            const QFontMetricsF& fm = cand.is_priority ? priority_fm : hub_fm;
+            const QString raw_title = QString::fromUtf8(
+                title_sv.data(), static_cast<qsizetype>(title_sv.size()));
+            const QString elided = fm.elidedText(raw_title, Qt::ElideRight, 168.0);
+            if (elided.isEmpty()) {
+                continue;
+            }
+
+            constexpr double kPadX = 6.0;
+            constexpr double kPadY = 2.0;
+            const double pill_w = fm.horizontalAdvance(elided) + 2.0 * kPadX;
+            const double pill_h = fm.height() + 2.0 * kPadY;
+
+            double pill_x = sx - 0.5 * pill_w;
+            double pill_y = sy + r_px + 4.0;
+            if (pill_y + pill_h > view_h - 4.0) {
+                pill_y = sy - r_px - 4.0 - pill_h;
+            }
+
+            if (cand.is_priority && sx >= 0.0 && sx <= view_w && sy >= 0.0 && sy <= view_h) {
+                pill_x = std::clamp(pill_x, 4.0, std::max(4.0, view_w - 4.0 - pill_w));
+                pill_y = std::clamp(pill_y, 4.0, std::max(4.0, view_h - 4.0 - pill_h));
+            } else if (pill_x < 4.0 || pill_x + pill_w > view_w - 4.0 ||
+                       pill_y < 4.0 || pill_y + pill_h > view_h - 4.0) {
+                continue;
+            }
+
+            const QRectF candidate_rect(pill_x, pill_y, pill_w, pill_h);
+            const QRectF padded_rect = candidate_rect.adjusted(
+                -kLabelPaddingPx, -kLabelPaddingPx, kLabelPaddingPx, kLabelPaddingPx);
+            const bool overlaps = std::ranges::any_of(
+                placed_rects,
+                [&padded_rect](const QRectF& existing) { return padded_rect.intersects(existing); });
+            if (overlaps) {
+                continue;
+            }
+
+            placed_rects.push_back(candidate_rect);
+            draw_list.push_back(PlacedLabel{candidate_rect, elided, cand.is_priority});
+        }
+
+        if (draw_list.empty()) {
+            return;
+        }
+
+        QPainter painter(&target);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setRenderHint(QPainter::TextAntialiasing, true);
+
+        QColor backdrop = theme.canvas_bg;
+        backdrop.setAlpha(205);
+
+        QColor hub_border = theme.border;
+        hub_border.setAlpha(115);
+
+        QColor priority_border = theme.accent;
+        priority_border.setAlpha(190);
+
+        for (auto it = draw_list.rbegin(); it != draw_list.rend(); ++it) {
+            const PlacedLabel& item = *it;
+            painter.setFont(item.is_priority ? priority_font : hub_font);
+            painter.setBrush(backdrop);
+            painter.setPen(QPen(item.is_priority ? priority_border : hub_border, 1.0));
+            painter.drawRoundedRect(item.rect, 4.0, 4.0);
+            painter.setPen(item.is_priority ? theme.text_primary : theme.text_secondary);
+            painter.drawText(item.rect, Qt::AlignCenter, item.text);
+        }
+
+        painter.end();
+    }
+
     [[nodiscard]] GLuint compileShader(
         QOpenGLFunctions_3_3_Core& gl, GLenum type, const char* src) const {
         const GLuint shader = gl.glCreateShader(type);
@@ -724,6 +1347,22 @@ struct GraphViewport::Impl {
     }
 
     void destroyGlResources(QOpenGLFunctions_3_3_Core& gl) {
+        if (backbone_vao != 0u) {
+            gl.glDeleteVertexArrays(1, &backbone_vao);
+            backbone_vao = 0u;
+        }
+        if (backbone_vbo != 0u) {
+            gl.glDeleteBuffers(1, &backbone_vbo);
+            backbone_vbo = 0u;
+        }
+        if (backbone_program != 0u) {
+            gl.glDeleteProgram(backbone_program);
+            backbone_program = 0u;
+        }
+        if (glow_program != 0u) {
+            gl.glDeleteProgram(glow_program);
+            glow_program = 0u;
+        }
         if (edge_vao != 0u) {
             gl.glDeleteVertexArrays(1, &edge_vao);
             edge_vao = 0u;
@@ -798,6 +1437,20 @@ struct GraphViewport::Impl {
             gl.glBindBuffer(GL_ARRAY_BUFFER, 0u);
             hops_gpu_dirty = false;
         }
+        if (backbone_dirty && backbone_vbo != 0u) {
+            gl.glBindBuffer(GL_ARRAY_BUFFER, backbone_vbo);
+            if (backbone_staging.empty()) {
+                gl.glBufferData(GL_ARRAY_BUFFER, 0, nullptr, GL_STATIC_DRAW);
+                backbone_gpu_count = 0;
+            } else {
+                const auto bytes =
+                    static_cast<GLsizeiptr>(backbone_staging.size() * sizeof(BackboneEdgeGpu));
+                gl.glBufferData(GL_ARRAY_BUFFER, bytes, backbone_staging.data(), GL_STATIC_DRAW);
+                backbone_gpu_count = static_cast<GLsizei>(backbone_staging.size());
+            }
+            gl.glBindBuffer(GL_ARRAY_BUFFER, 0u);
+            backbone_dirty = false;
+        }
         if (edges_dirty && edge_instance_vbo != 0u) {
             rebuildEdgesStaging(vw, vh);
             gl.glBindBuffer(GL_ARRAY_BUFFER, edge_instance_vbo);
@@ -820,7 +1473,7 @@ GraphViewport::GraphViewport(QWidget* parent)
     : QOpenGLWidget(parent), impl_(std::make_unique<Impl>()) {
     setMouseTracking(true);
     setFocusPolicy(Qt::StrongFocus);
-    setMinimumSize(320, 240);
+    setMinimumSize(140, 140);
 
     impl_->anim_timer.setInterval(16);
     connect(&impl_->anim_timer, &QTimer::timeout, this, [this]() {
@@ -879,12 +1532,15 @@ void GraphViewport::setDataset(const storage::MappedGraphStore* store) {
         impl_->visible_mask.clear();
         impl_->nodes_staging.clear();
         impl_->hop_distances.clear();
+        impl_->backbone_staging.clear();
+        impl_->top_label_hubs.clear();
         impl_->bounds_min_x = -1.5f;
         impl_->bounds_min_y = -1.5f;
         impl_->bounds_max_x = 1.5f;
         impl_->bounds_max_y = 1.5f;
         impl_->nodes_gpu_dirty = true;
         impl_->hops_gpu_dirty = true;
+        impl_->backbone_dirty = true;
         impl_->edges_dirty = true;
         resetView();
         return;
@@ -954,6 +1610,7 @@ void GraphViewport::setDataset(const storage::MappedGraphStore* store) {
 
     impl_->hop_distances.assign(n, 255u);
     impl_->rebuildVisibleMask();
+    impl_->rebuildBackboneAndTopHubs();
     impl_->nodes_gpu_dirty = true;
     impl_->hops_gpu_dirty = true;
     impl_->edges_dirty = true;
@@ -1053,6 +1710,23 @@ void GraphViewport::setHopDistances(std::span<const std::uint8_t> distances) {
     update();
 }
 
+void GraphViewport::setShowLabels(bool enabled) {
+    if (impl_->show_labels == enabled) {
+        return;
+    }
+    impl_->show_labels = enabled;
+    update();
+}
+
+void GraphViewport::setLabelFontFamily(const QString& family) {
+    const QString clean = family.trimmed();
+    if (clean.isEmpty() || impl_->label_font_family == clean) {
+        return;
+    }
+    impl_->label_font_family = clean;
+    update();
+}
+
 void GraphViewport::resetView() {
     impl_->target_center_x = 0.5f * (impl_->bounds_min_x + impl_->bounds_max_x);
     impl_->target_center_y = 0.5f * (impl_->bounds_min_y + impl_->bounds_max_y);
@@ -1089,10 +1763,17 @@ core::DocId GraphViewport::selectedNode() const noexcept {
     return impl_->selected_id;
 }
 
+bool GraphViewport::showLabels() const noexcept {
+    return impl_->show_labels;
+}
+
 void GraphViewport::initializeGL() {
     initializeOpenGLFunctions();
 
     impl_->node_program = impl_->linkProgram(*this, kNodeVertexShader, kNodeFragmentShader);
+    impl_->glow_program = impl_->linkProgram(*this, kGlowVertexShader, kGlowFragmentShader);
+    impl_->backbone_program =
+        impl_->linkProgram(*this, kBackboneVertexShader, kBackboneFragmentShader);
     impl_->edge_program = impl_->linkProgram(*this, kEdgeVertexShader, kEdgeFragmentShader);
 
     if (impl_->node_program != 0u) {
@@ -1107,6 +1788,36 @@ void GraphViewport::initializeGL() {
         impl_->u_node_selected_id = glGetUniformLocation(impl_->node_program, "u_selected_id");
         impl_->u_node_hovered_id = glGetUniformLocation(impl_->node_program, "u_hovered_id");
         impl_->u_node_has_selection = glGetUniformLocation(impl_->node_program, "u_has_selection");
+    }
+
+    if (impl_->glow_program != 0u) {
+        impl_->u_glow_camera_center = glGetUniformLocation(impl_->glow_program, "u_camera_center");
+        impl_->u_glow_world_to_ndc = glGetUniformLocation(impl_->glow_program, "u_world_to_ndc");
+        impl_->u_glow_px_to_ndc = glGetUniformLocation(impl_->glow_program, "u_px_to_ndc");
+        impl_->u_glow_zoom = glGetUniformLocation(impl_->glow_program, "u_zoom");
+        impl_->u_glow_color_mode = glGetUniformLocation(impl_->glow_program, "u_color_mode");
+        impl_->u_glow_sizing_mode = glGetUniformLocation(impl_->glow_program, "u_sizing_mode");
+        impl_->u_glow_structural_mask =
+            glGetUniformLocation(impl_->glow_program, "u_structural_mask");
+        impl_->u_glow_selected_id = glGetUniformLocation(impl_->glow_program, "u_selected_id");
+        impl_->u_glow_hovered_id = glGetUniformLocation(impl_->glow_program, "u_hovered_id");
+        impl_->u_glow_has_selection = glGetUniformLocation(impl_->glow_program, "u_has_selection");
+    }
+
+    if (impl_->backbone_program != 0u) {
+        impl_->u_backbone_camera_center =
+            glGetUniformLocation(impl_->backbone_program, "u_camera_center");
+        impl_->u_backbone_world_to_ndc =
+            glGetUniformLocation(impl_->backbone_program, "u_world_to_ndc");
+        impl_->u_backbone_px_to_ndc = glGetUniformLocation(impl_->backbone_program, "u_px_to_ndc");
+        impl_->u_backbone_viewport_px =
+            glGetUniformLocation(impl_->backbone_program, "u_viewport_px");
+        impl_->u_backbone_color_mode =
+            glGetUniformLocation(impl_->backbone_program, "u_color_mode");
+        impl_->u_backbone_structural_mask =
+            glGetUniformLocation(impl_->backbone_program, "u_structural_mask");
+        impl_->u_backbone_has_selection =
+            glGetUniformLocation(impl_->backbone_program, "u_has_selection");
     }
 
     if (impl_->edge_program != 0u) {
@@ -1242,6 +1953,56 @@ void GraphViewport::initializeGL() {
         reinterpret_cast<const void*>(offsetof(EdgeInstanceGpu, alpha)));
     glVertexAttribDivisor(5u, 1u);
 
+    // Configure instanced structural backbone VAO.
+    glGenVertexArrays(1, &impl_->backbone_vao);
+    glGenBuffers(1, &impl_->backbone_vbo);
+
+    glBindVertexArray(impl_->backbone_vao);
+
+    glBindBuffer(GL_ARRAY_BUFFER, impl_->quad_vbo);
+    glEnableVertexAttribArray(0u);
+    glVertexAttribPointer(0u, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), nullptr);
+    glVertexAttribDivisor(0u, 0u);
+
+    glBindBuffer(GL_ARRAY_BUFFER, impl_->backbone_vbo);
+    glEnableVertexAttribArray(1u);
+    glVertexAttribPointer(
+        1u,
+        2,
+        GL_FLOAT,
+        GL_FALSE,
+        static_cast<GLsizei>(sizeof(BackboneEdgeGpu)),
+        reinterpret_cast<const void*>(offsetof(BackboneEdgeGpu, x0)));
+    glVertexAttribDivisor(1u, 1u);
+
+    glEnableVertexAttribArray(2u);
+    glVertexAttribPointer(
+        2u,
+        2,
+        GL_FLOAT,
+        GL_FALSE,
+        static_cast<GLsizei>(sizeof(BackboneEdgeGpu)),
+        reinterpret_cast<const void*>(offsetof(BackboneEdgeGpu, x1)));
+    glVertexAttribDivisor(2u, 1u);
+
+    glEnableVertexAttribArray(3u);
+    glVertexAttribIPointer(
+        3u,
+        1,
+        GL_UNSIGNED_INT,
+        static_cast<GLsizei>(sizeof(BackboneEdgeGpu)),
+        reinterpret_cast<const void*>(offsetof(BackboneEdgeGpu, meta0)));
+    glVertexAttribDivisor(3u, 1u);
+
+    glEnableVertexAttribArray(4u);
+    glVertexAttribIPointer(
+        4u,
+        1,
+        GL_UNSIGNED_INT,
+        static_cast<GLsizei>(sizeof(BackboneEdgeGpu)),
+        reinterpret_cast<const void*>(offsetof(BackboneEdgeGpu, meta1)));
+    glVertexAttribDivisor(4u, 1u);
+
     glBindBuffer(GL_ARRAY_BUFFER, 0u);
     glBindVertexArray(0u);
 
@@ -1250,6 +2011,7 @@ void GraphViewport::initializeGL() {
     if (!impl_->nodes_staging.empty()) {
         impl_->nodes_gpu_dirty = true;
         impl_->hops_gpu_dirty = true;
+        impl_->backbone_dirty = true;
         impl_->edges_dirty = true;
     }
 }
@@ -1271,6 +2033,15 @@ void GraphViewport::paintGL() {
 
     const float vw = static_cast<float>(std::max(width(), 1));
     const float vh = static_cast<float>(std::max(height(), 1));
+    const double dpr = devicePixelRatioF();
+    const auto fb_w = static_cast<GLsizei>(std::max(1.0, std::round(static_cast<double>(vw) * dpr)));
+    const auto fb_h = static_cast<GLsizei>(std::max(1.0, std::round(static_cast<double>(vh) * dpr)));
+
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_STENCIL_TEST);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glBlendEquation(GL_FUNC_ADD);
+    glViewport(0, 0, fb_w, fb_h);
 
     impl_->syncGpuBuffers(*this, vw, vh);
 
@@ -1279,6 +2050,12 @@ void GraphViewport::paintGL() {
     glClear(GL_COLOR_BUFFER_BIT);
 
     if (impl_->node_gpu_count <= 0) {
+        glBindVertexArray(0u);
+        glUseProgram(0u);
+        glBindBuffer(GL_ARRAY_BUFFER, 0u);
+        glBindBuffer(GL_UNIFORM_BUFFER, 0u);
+        glDisable(GL_BLEND);
+        glDisable(GL_DEPTH_TEST);
         return;
     }
 
@@ -1293,6 +2070,23 @@ void GraphViewport::paintGL() {
     const float w_to_ndc_y = (2.0f * scale) / vh;
     const float px_to_ndc_x = 2.0f / vw;
     const float px_to_ndc_y = 2.0f / vh;
+    const GLuint has_sel = (impl_->selected_id != core::kInvalidDocId) ? 1u : 0u;
+
+    // Pass 0: Static structural backbone filaments behind edges and nodes.
+    if (impl_->backbone_program != 0u && impl_->backbone_gpu_count > 0) {
+        glUseProgram(impl_->backbone_program);
+        glUniform2f(impl_->u_backbone_camera_center, impl_->center_x, impl_->center_y);
+        glUniform2f(impl_->u_backbone_world_to_ndc, w_to_ndc_x, w_to_ndc_y);
+        glUniform2f(impl_->u_backbone_px_to_ndc, px_to_ndc_x, px_to_ndc_y);
+        glUniform2f(impl_->u_backbone_viewport_px, vw, vh);
+        glUniform1ui(impl_->u_backbone_color_mode, static_cast<GLuint>(impl_->color_mode));
+        glUniform1ui(
+            impl_->u_backbone_structural_mask, static_cast<GLuint>(impl_->structural_mask));
+        glUniform1ui(impl_->u_backbone_has_selection, has_sel);
+
+        glBindVertexArray(impl_->backbone_vao);
+        glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, impl_->backbone_gpu_count);
+    }
 
     // Pass 1: Dynamic edges (selected 1-hop, path/race corridors, or local cluster at zoom >= 8x).
     if (impl_->edge_program != 0u && impl_->edge_gpu_count > 0) {
@@ -1306,7 +2100,28 @@ void GraphViewport::paintGL() {
         glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, impl_->edge_gpu_count);
     }
 
-    // Pass 2: All graph nodes in 1 instanced SDF draw call.
+    // Pass 2: Restrained Gaussian halo pass for prominent hubs and active nodes.
+    if (impl_->glow_program != 0u) {
+        const bool is_dark = impl_->theme_uniforms.params[0] > 0.5f;
+        glBlendFunc(GL_SRC_ALPHA, is_dark ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA);
+        glUseProgram(impl_->glow_program);
+        glUniform2f(impl_->u_glow_camera_center, impl_->center_x, impl_->center_y);
+        glUniform2f(impl_->u_glow_world_to_ndc, w_to_ndc_x, w_to_ndc_y);
+        glUniform2f(impl_->u_glow_px_to_ndc, px_to_ndc_x, px_to_ndc_y);
+        glUniform1f(impl_->u_glow_zoom, impl_->zoom);
+        glUniform1ui(impl_->u_glow_color_mode, static_cast<GLuint>(impl_->color_mode));
+        glUniform1ui(impl_->u_glow_sizing_mode, static_cast<GLuint>(impl_->sizing_mode));
+        glUniform1ui(impl_->u_glow_structural_mask, static_cast<GLuint>(impl_->structural_mask));
+        glUniform1ui(impl_->u_glow_selected_id, static_cast<GLuint>(impl_->selected_id));
+        glUniform1ui(impl_->u_glow_hovered_id, static_cast<GLuint>(impl_->hovered_id));
+        glUniform1ui(impl_->u_glow_has_selection, has_sel);
+
+        glBindVertexArray(impl_->node_vao);
+        glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, impl_->node_gpu_count);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    }
+
+    // Pass 3: Crisp SDF node cores in 1 instanced draw call.
     if (impl_->node_program != 0u) {
         glUseProgram(impl_->node_program);
         glUniform2f(impl_->u_node_camera_center, impl_->center_x, impl_->center_y);
@@ -1318,9 +2133,7 @@ void GraphViewport::paintGL() {
         glUniform1ui(impl_->u_node_structural_mask, static_cast<GLuint>(impl_->structural_mask));
         glUniform1ui(impl_->u_node_selected_id, static_cast<GLuint>(impl_->selected_id));
         glUniform1ui(impl_->u_node_hovered_id, static_cast<GLuint>(impl_->hovered_id));
-        glUniform1ui(
-            impl_->u_node_has_selection,
-            (impl_->selected_id != core::kInvalidDocId) ? 1u : 0u);
+        glUniform1ui(impl_->u_node_has_selection, has_sel);
 
         glBindVertexArray(impl_->node_vao);
         glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, impl_->node_gpu_count);
@@ -1328,6 +2141,20 @@ void GraphViewport::paintGL() {
 
     glBindVertexArray(0u);
     glUseProgram(0u);
+    glBindBuffer(GL_ARRAY_BUFFER, 0u);
+    glBindBufferBase(GL_UNIFORM_BUFFER, 0u, 0u);
+    glBindBuffer(GL_UNIFORM_BUFFER, 0u);
+    glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+
+    if (impl_->show_labels) {
+        impl_->drawHubLabels(*this, vw, vh);
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_STENCIL_TEST);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glBlendEquation(GL_FUNC_ADD);
+        glViewport(0, 0, fb_w, fb_h);
+    }
 }
 
 void GraphViewport::mousePressEvent(QMouseEvent* event) {

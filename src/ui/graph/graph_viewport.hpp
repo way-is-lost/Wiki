@@ -45,12 +45,15 @@ public:
     void setHighlightPath(std::span<const core::DocId> optimal_path,
                           std::span<const core::DocId> player_trail = {});
     void setHopDistances(std::span<const std::uint8_t> distances);
+    void setShowLabels(bool enabled);
+    void setLabelFontFamily(const QString& family);
     void resetView();
 
     [[nodiscard]] ColorMode colorMode() const noexcept;
     [[nodiscard]] NodeSizingMode nodeSizingMode() const noexcept;
     [[nodiscard]] std::uint8_t structuralClassMask() const noexcept;
     [[nodiscard]] core::DocId selectedNode() const noexcept;
+    [[nodiscard]] bool showLabels() const noexcept;
 
 signals:
     void nodeSelected(std::uint32_t doc_id);

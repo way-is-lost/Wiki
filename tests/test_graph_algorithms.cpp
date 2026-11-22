@@ -369,14 +369,192 @@ TEST_CASE("computeGlobalLayout normalizes LCC to radius 1.0 and isolates outer g
 
     for (wiki::core::DocId i = 12u; i <= 15u; ++i) {
         const float r = std::hypot(coords[i].x, coords[i].y);
+        CHECK(coords[i].x >= 1.1999f);
+        CHECK(coords[i].x <= 1.3401f);
+        CHECK(std::abs(coords[i].y) <= 0.5501f);
         CHECK(r >= 1.1999f);
-        CHECK(r <= 1.3401f);
     }
 
     for (wiki::core::DocId i = 16u; i <= 20u; ++i) {
         const float r = std::hypot(coords[i].x, coords[i].y);
-        CHECK(r >= 1.4199f);
-        CHECK(r <= 1.6201f);
+        CHECK(coords[i].x >= 1.41f);
+        CHECK(coords[i].x <= 1.6351f);
+        CHECK(std::abs(coords[i].y) <= 0.6851f);
+        CHECK(r >= 1.41f);
+    }
+}
+
+TEST_CASE("computeGlobalLayout preserves topological community proximity and non-hollow organic spread",
+          "[core][algorithms][layout]") {
+    SECTION("Two 20-node cliques connected by 2 bridges stay compact and non-circular") {
+        wiki::core::CsrBuilder builder(40u);
+        for (wiki::core::DocId c = 0u; c < 2u; ++c) {
+            const wiki::core::DocId base = c * 20u;
+            for (wiki::core::DocId i = 0u; i < 20u; ++i) {
+                for (wiki::core::DocId j = 0u; j < 20u; ++j) {
+                    if (i != j) {
+                        builder.addRawEdge(base + i, base + j);
+                    }
+                }
+            }
+        }
+        builder.addRawEdge(0u, 20u);
+        builder.addRawEdge(21u, 1u);
+
+        OwnedGraph og = finalizeGraph(builder);
+        const auto comms = wiki::core::detectCommunities(
+            og.csr.node_count, og.csr.out_row_ptr, og.csr.out_col_idx, 42u);
+        REQUIRE(comms.community_count == 2u);
+        for (wiki::core::DocId i = 0u; i < og.csr.node_count; ++i) {
+            og.meta[i].community_id = comms.community_ids[i];
+        }
+
+        wiki::core::LayoutParams params{};
+        params.iterations = 120u;
+        params.seed = 42u;
+        const auto coords = wiki::core::computeGlobalLayout(
+            og.csr.node_count, og.csr.out_row_ptr, og.csr.out_col_idx, og.meta, params);
+        REQUIRE(coords.size() == 40u);
+
+        double intra_sum = 0.0;
+        std::size_t intra_count = 0u;
+        double inter_sum = 0.0;
+        std::size_t inter_count = 0u;
+
+        for (wiki::core::DocId u = 0u; u < 40u; ++u) {
+            for (const wiki::core::DocId v : og.graph.outNeighbors(u)) {
+                const double d = static_cast<double>(
+                    std::hypot(coords[u].x - coords[v].x, coords[u].y - coords[v].y));
+                if (comms.community_ids[u] == comms.community_ids[v]) {
+                    intra_sum += d;
+                    ++intra_count;
+                } else {
+                    inter_sum += d;
+                    ++inter_count;
+                }
+            }
+        }
+        REQUIRE(intra_count > 0u);
+        REQUIRE(inter_count == 2u);
+
+        const float mean_intra_edge_len =
+            static_cast<float>(intra_sum / static_cast<double>(intra_count));
+        const float mean_inter_edge_len =
+            static_cast<float>(inter_sum / static_cast<double>(inter_count));
+        CHECK(mean_intra_edge_len < 0.65f * mean_inter_edge_len);
+
+        // Verify non-circular variance/spread (eigenvalue ratio of 2D covariance >> 1).
+        double mean_x = 0.0;
+        double mean_y = 0.0;
+        for (const auto& p : coords) {
+            mean_x += static_cast<double>(p.x);
+            mean_y += static_cast<double>(p.y);
+        }
+        mean_x /= 40.0;
+        mean_y /= 40.0;
+
+        double var_x = 0.0;
+        double var_y = 0.0;
+        double cov_xy = 0.0;
+        for (const auto& p : coords) {
+            const double dx = static_cast<double>(p.x) - mean_x;
+            const double dy = static_cast<double>(p.y) - mean_y;
+            var_x += dx * dx;
+            var_y += dy * dy;
+            cov_xy += dx * dy;
+        }
+        var_x /= 40.0;
+        var_y /= 40.0;
+        cov_xy /= 40.0;
+
+        const double trace = var_x + var_y;
+        const double det = var_x * var_y - cov_xy * cov_xy;
+        const double disc = std::sqrt(std::max(0.0, trace * trace - 4.0 * det));
+        const double lambda_max = 0.5 * (trace + disc);
+        const double lambda_min = 0.5 * (trace - disc);
+        CHECK(lambda_max > 2.5 * std::max(lambda_min, 1e-6));
+    }
+
+    SECTION("Multi-community core-periphery graph populates both interior and exterior radii") {
+        // Central 24-node hub clique (0..23) + 4 peripheral 16-node cliques (24..87).
+        constexpr wiki::core::DocId kCoreSize = 24u;
+        constexpr wiki::core::DocId kPeriSize = 16u;
+        constexpr wiki::core::DocId kTotalNodes = kCoreSize + 4u * kPeriSize;
+        wiki::core::CsrBuilder builder(kTotalNodes);
+
+        for (wiki::core::DocId i = 0u; i < kCoreSize; ++i) {
+            for (wiki::core::DocId j = 0u; j < kCoreSize; ++j) {
+                if (i != j) {
+                    builder.addRawEdge(i, j);
+                }
+            }
+        }
+        for (wiki::core::DocId p = 0u; p < 4u; ++p) {
+            const wiki::core::DocId base = kCoreSize + p * kPeriSize;
+            for (wiki::core::DocId i = 0u; i < kPeriSize; ++i) {
+                for (wiki::core::DocId j = 0u; j < kPeriSize; ++j) {
+                    if (i != j) {
+                        builder.addRawEdge(base + i, base + j);
+                    }
+                }
+            }
+            // Two bidirectional bridges linking each peripheral cluster to the central core.
+            builder.addRawEdge(p * 4u, base);
+            builder.addRawEdge(base, p * 4u);
+            builder.addRawEdge(p * 4u + 1u, base + 1u);
+            builder.addRawEdge(base + 1u, p * 4u + 1u);
+        }
+
+        OwnedGraph og = finalizeGraph(builder);
+        const auto comms = wiki::core::detectCommunities(
+            og.csr.node_count, og.csr.out_row_ptr, og.csr.out_col_idx, 42u);
+        REQUIRE(comms.community_count == 5u);
+        for (wiki::core::DocId i = 0u; i < og.csr.node_count; ++i) {
+            og.meta[i].community_id = comms.community_ids[i];
+        }
+
+        wiki::core::LayoutParams params{};
+        params.iterations = 150u;
+        params.seed = 42u;
+        const auto coords = wiki::core::computeGlobalLayout(
+            og.csr.node_count, og.csr.out_row_ptr, og.csr.out_col_idx, og.meta, params);
+        REQUIRE(coords.size() == kTotalNodes);
+
+        double intra_sum = 0.0;
+        std::size_t intra_count = 0u;
+        double inter_sum = 0.0;
+        std::size_t inter_count = 0u;
+        for (wiki::core::DocId u = 0u; u < kTotalNodes; ++u) {
+            for (const wiki::core::DocId v : og.graph.outNeighbors(u)) {
+                const double d = static_cast<double>(
+                    std::hypot(coords[u].x - coords[v].x, coords[u].y - coords[v].y));
+                if (comms.community_ids[u] == comms.community_ids[v]) {
+                    intra_sum += d;
+                    ++intra_count;
+                } else {
+                    inter_sum += d;
+                    ++inter_count;
+                }
+            }
+        }
+        REQUIRE(intra_count > 0u);
+        REQUIRE(inter_count > 0u);
+        CHECK((intra_sum / static_cast<double>(intra_count)) <
+              0.65 * (inter_sum / static_cast<double>(inter_count)));
+
+        std::size_t inner_count = 0u;
+        std::size_t outer_count = 0u;
+        for (const auto& p : coords) {
+            const float r = std::hypot(p.x, p.y);
+            if (r < 0.45f) {
+                ++inner_count;
+            }
+            if (r > 0.60f) {
+                ++outer_count;
+            }
+        }
+        CHECK(inner_count >= 10u);
+        CHECK(outer_count >= 10u);
     }
 }
 

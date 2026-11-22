@@ -115,7 +115,7 @@ include(Catch)
 # ---------------------------------------------------------------------------
 # Qt 6 & OpenMP
 # ---------------------------------------------------------------------------
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets OpenGL OpenGLWidgets Concurrent)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets OpenGL OpenGLWidgets Concurrent Svg)
 find_package(OpenMP)
 
 set(CMAKE_AUTOMOC ON)
@@ -237,9 +237,14 @@ endif()
 # ---------------------------------------------------------------------------
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/theme/theme_palette.cpp")
     add_library(wiki_theme STATIC
+        src/ui/theme/theme_palette.hpp
         src/ui/theme/theme_palette.cpp
+        src/ui/theme/font_loader.hpp
         src/ui/theme/font_loader.cpp
+        src/ui/theme/icon_loader.hpp
+        src/ui/theme/icon_loader.cpp
         resources/fonts.qrc
+        resources/icons.qrc
     )
     target_include_directories(wiki_theme PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(wiki_theme
@@ -248,6 +253,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/theme/theme_palette.cpp")
             wiki_warnings
             Qt6::Core
             Qt6::Gui
+            Qt6::Svg
             nlohmann_json::nlohmann_json
     )
 endif()

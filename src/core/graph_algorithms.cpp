@@ -19,7 +19,6 @@ constexpr std::uint32_t kUnvisitedDist = std::numeric_limits<std::uint32_t>::max
 constexpr std::uint8_t kWavefrontUnreachable = 255u;
 constexpr float kPi = 3.14159265358979323846f;
 constexpr float kGoldenAngle = 2.39996322972865332f;
-constexpr float kGoldenRatioFrac = 0.6180339887498949f;
 
 [[nodiscard]] constexpr std::uint64_t splitMix64(std::uint64_t& state) noexcept {
     state += 0x9e3779b97f4a7c15ULL;
@@ -32,6 +31,15 @@ constexpr float kGoldenRatioFrac = 0.6180339887498949f;
 [[nodiscard]] float randomUnitFloat(std::uint64_t& state) noexcept {
     const std::uint64_t bits = splitMix64(state) >> 40u;
     return static_cast<float>(bits) / static_cast<float>(1ULL << 24u);
+}
+
+[[nodiscard]] Vec2f randomGaussian2D(std::uint64_t& state) noexcept {
+    // Box-Muller transform yielding two independent N(0, 1) variates.
+    const float u1 = std::max(randomUnitFloat(state), 1e-7f);
+    const float u2 = randomUnitFloat(state);
+    const float r = std::sqrt(-2.0f * std::log(u1));
+    const float theta = 2.0f * kPi * u2;
+    return Vec2f{r * std::cos(theta), r * std::sin(theta)};
 }
 
 [[nodiscard]] bool isAllowedVertex(
@@ -389,6 +397,450 @@ void insertBodyIterative(
         const std::size_t q = quadrantOf(bx, by, cur_node.cx, cur_node.cy);
         cur = cur_node.children[q];
         ++depth;
+    }
+}
+
+struct LocalLccGraph {
+    std::vector<EdgeOffset> row_ptr;
+    std::vector<std::int32_t> col_idx;
+    std::vector<float> edge_w;
+};
+
+void buildBarnesHutTree(
+    std::span<const Vec2f> pos,
+    std::span<const float> mass,
+    std::vector<QuadNode>& tree) {
+    const std::size_t n = pos.size();
+    float min_x = pos[0].x;
+    float max_x = pos[0].x;
+    float min_y = pos[0].y;
+    float max_y = pos[0].y;
+    for (std::size_t i = 1u; i < n; ++i) {
+        min_x = std::min(min_x, pos[i].x);
+        max_x = std::max(max_x, pos[i].x);
+        min_y = std::min(min_y, pos[i].y);
+        max_y = std::max(max_y, pos[i].y);
+    }
+
+    const float half_span =
+        std::max({(max_x - min_x) * 0.5f, (max_y - min_y) * 0.5f, 1e-2f}) * 1.05f;
+    const float root_cx = (min_x + max_x) * 0.5f;
+    const float root_cy = (min_y + max_y) * 0.5f;
+
+    tree.clear();
+    tree.push_back(QuadNode{root_cx, root_cy, half_span, 0.0f, 0.0f, 0.0f, -1, {-1, -1, -1, -1}});
+    for (std::size_t i = 0u; i < n; ++i) {
+        insertBodyIterative(
+            tree, 0, static_cast<std::int32_t>(i), pos[i].x, pos[i].y, mass[i]);
+    }
+}
+
+void applyAdaptiveSwingStep(
+    std::span<Vec2f> pos,
+    std::span<Vec2f> prev_force,
+    std::span<const Vec2f> cur_force,
+    float cool,
+    float max_step) {
+    const std::ptrdiff_t s_n = static_cast<std::ptrdiff_t>(pos.size());
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if (s_n >= 256)
+#endif
+    for (std::ptrdiff_t si = 0; si < s_n; ++si) {
+        const std::size_t i = static_cast<std::size_t>(si);
+        const float fx = cur_force[i].x;
+        const float fy = cur_force[i].y;
+        const float pfx = prev_force[i].x;
+        const float pfy = prev_force[i].y;
+
+        const float swx = fx - pfx;
+        const float swy = fy - pfy;
+        const float trx = 0.5f * (fx + pfx);
+        const float try_val = 0.5f * (fy + pfy);
+
+        const float swing = std::hypot(swx, swy);
+        const float traction = std::hypot(trx, try_val);
+        const float speed = cool * 0.25f * (traction + 0.5f) / (swing + 1.0f);
+
+        float disp_x = fx * speed;
+        float disp_y = fy * speed;
+        const float disp_len = std::hypot(disp_x, disp_y);
+        if (disp_len > max_step && disp_len > 1e-8f) {
+            const float scale = max_step / disp_len;
+            disp_x *= scale;
+            disp_y *= scale;
+        }
+
+        pos[i].x += disp_x;
+        pos[i].y += disp_y;
+        prev_force[i] = cur_force[i];
+    }
+}
+
+[[nodiscard]] std::vector<Vec2f> computeSuperGraphCentroids(
+    std::span<const std::uint32_t> node_comm_idx,
+    std::span<const std::uint32_t> comm_sizes,
+    const LocalLccGraph& lcc,
+    float r_world,
+    float theta,
+    std::uint64_t& rng) {
+    const std::size_t k_comm = comm_sizes.size();
+    std::vector<Vec2f> super_pos(k_comm, Vec2f{0.0f, 0.0f});
+    if (k_comm <= 1u) {
+        return super_pos;
+    }
+
+    std::vector<float> super_mass(k_comm);
+    double sum_mass = 0.0;
+    for (std::size_t c = 0u; c < k_comm; ++c) {
+        super_mass[c] = std::sqrt(static_cast<float>(comm_sizes[c]));
+        sum_mass += static_cast<double>(super_mass[c]);
+    }
+
+    // Build symmetrized inter-community CSR graph with normalized LinLog weights.
+    struct CommEdge {
+        std::uint32_t a = 0;
+        std::uint32_t b = 0;
+        float w = 0.0f;
+    };
+    std::vector<CommEdge> raw_edges;
+    const std::size_t ln = node_comm_idx.size();
+    for (std::size_t i = 0u; i < ln; ++i) {
+        const std::uint32_t ca = node_comm_idx[i];
+        const EdgeOffset eb = lcc.row_ptr[i];
+        const EdgeOffset ee = lcc.row_ptr[i + 1u];
+        for (EdgeOffset k = eb; k < ee; ++k) {
+            const std::size_t j = static_cast<std::size_t>(lcc.col_idx[k]);
+            const std::uint32_t cb = node_comm_idx[j];
+            if (ca != cb) {
+                raw_edges.push_back(CommEdge{ca, cb, lcc.edge_w[k]});
+            }
+        }
+    }
+
+    std::vector<EdgeOffset> comm_row_ptr(k_comm + 1u, 0u);
+    std::vector<std::uint32_t> comm_col_idx;
+    std::vector<float> comm_edge_w;
+    double total_w_norm = 0.0;
+
+    if (!raw_edges.empty()) {
+        std::ranges::sort(raw_edges, [](const CommEdge& x, const CommEdge& y) noexcept {
+            return x.a < y.a || (x.a == y.a && x.b < y.b);
+        });
+
+        std::size_t write_idx = 0u;
+        for (std::size_t i = 0u; i < raw_edges.size(); ++i) {
+            if (write_idx > 0u &&
+                raw_edges[write_idx - 1u].a == raw_edges[i].a &&
+                raw_edges[write_idx - 1u].b == raw_edges[i].b) {
+                raw_edges[write_idx - 1u].w += raw_edges[i].w;
+            } else {
+                raw_edges[write_idx++] = raw_edges[i];
+            }
+        }
+        raw_edges.resize(write_idx);
+
+        comm_col_idx.resize(raw_edges.size());
+        comm_edge_w.resize(raw_edges.size());
+        for (const CommEdge& e : raw_edges) {
+            ++comm_row_ptr[static_cast<std::size_t>(e.a) + 1u];
+        }
+        for (std::size_t c = 1u; c <= k_comm; ++c) {
+            comm_row_ptr[c] += comm_row_ptr[c - 1u];
+        }
+        for (std::size_t k = 0u; k < raw_edges.size(); ++k) {
+            const CommEdge& e = raw_edges[k];
+            comm_col_idx[k] = e.b;
+            const float w_norm =
+                std::log1p(e.w) / std::sqrt(super_mass[e.a] * super_mass[e.b]);
+            comm_edge_w[k] = w_norm;
+            total_w_norm += static_cast<double>(w_norm);
+        }
+    }
+
+    // Scatter super-nodes with deterministic 2D Gaussian jitter across [-sqrt(K), +sqrt(K)].
+    const float sqrt_k = std::sqrt(static_cast<float>(k_comm));
+    const float init_sigma = 0.48f * sqrt_k;
+    for (std::size_t c = 0u; c < k_comm; ++c) {
+        const Vec2f g = randomGaussian2D(rng);
+        super_pos[c] = Vec2f{
+            std::clamp(g.x * init_sigma, -sqrt_k, sqrt_k),
+            std::clamp(g.y * init_sigma, -sqrt_k, sqrt_k)};
+    }
+
+    const float avg_sm =
+        std::max(1.0f, static_cast<float>(sum_mass / static_cast<double>(k_comm)));
+    const float avg_w_comm =
+        std::max(0.25f, static_cast<float>(total_w_norm / static_cast<double>(k_comm)));
+    const float rep_super =
+        (0.045f * avg_sm + 0.25f * avg_w_comm / std::max(1.0f, sqrt_k)) / (avg_sm * avg_sm);
+
+    std::vector<Vec2f> prev_force(k_comm);
+    std::vector<Vec2f> cur_force(k_comm);
+    std::vector<QuadNode> super_tree;
+    if (k_comm > 400u) {
+        super_tree.reserve(k_comm * 2u + 64u);
+    }
+
+    const float theta2 = theta * theta;
+    constexpr std::uint32_t kSuperIters = 250u;
+    const std::ptrdiff_t s_k = static_cast<std::ptrdiff_t>(k_comm);
+
+    for (std::uint32_t iter = 0u; iter < kSuperIters; ++iter) {
+        if (k_comm > 400u) {
+            buildBarnesHutTree(super_pos, super_mass, super_tree);
+        }
+
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 32) if (k_comm >= 256u)
+#endif
+        for (std::ptrdiff_t sa = 0; sa < s_k; ++sa) {
+            const std::size_t a = static_cast<std::size_t>(sa);
+            const float px = super_pos[a].x;
+            const float py = super_pos[a].y;
+            const float ma = super_mass[a];
+
+            float fx = -0.015f * ma * px;
+            float fy = -0.015f * ma * py;
+
+            if (k_comm <= 400u) {
+                for (std::size_t b = 0u; b < k_comm; ++b) {
+                    if (b == a) {
+                        continue;
+                    }
+                    const float dx = px - super_pos[b].x;
+                    const float dy = py - super_pos[b].y;
+                    const float dist = std::hypot(dx, dy);
+                    if (dist > 1e-6f) {
+                        const float rep = rep_super * ma * super_mass[b] / (dist + 0.5f);
+                        fx += rep * (dx / dist);
+                        fy += rep * (dy / dist);
+                    }
+                }
+            } else {
+                std::array<std::int32_t, 128> stack{};
+                std::size_t sp = 0u;
+                stack[sp++] = 0;
+
+                while (sp > 0u) {
+                    const std::int32_t nid = stack[--sp];
+                    const QuadNode& node = super_tree[static_cast<std::size_t>(nid)];
+                    if (node.mass <= 0.0f || node.body == static_cast<std::int32_t>(a)) {
+                        continue;
+                    }
+
+                    const float dx = px - node.mass_x;
+                    const float dy = py - node.mass_y;
+                    const float dist2 = dx * dx + dy * dy;
+                    const float width = node.half_size * 2.0f;
+
+                    const bool is_leaf = (node.children[0] == -1);
+                    if (is_leaf || (width * width < theta2 * dist2)) {
+                        const float dist = std::sqrt(dist2);
+                        if (dist > 1e-6f) {
+                            const float rep = rep_super * ma * node.mass / (dist + 0.5f);
+                            fx += rep * (dx / dist);
+                            fy += rep * (dy / dist);
+                        }
+                    } else {
+                        for (const std::int32_t child : node.children) {
+                            if (child >= 0 && sp < stack.size()) {
+                                stack[sp++] = child;
+                            }
+                        }
+                    }
+                }
+            }
+
+            const EdgeOffset eb = comm_row_ptr[a];
+            const EdgeOffset ee = comm_row_ptr[a + 1u];
+            for (EdgeOffset k = eb; k < ee; ++k) {
+                const std::size_t b = static_cast<std::size_t>(comm_col_idx[k]);
+                const float dx = super_pos[b].x - px;
+                const float dy = super_pos[b].y - py;
+                const float dist = std::hypot(dx, dy);
+                if (dist > 1e-6f) {
+                    const float att = comm_edge_w[k] * std::log1p(dist);
+                    fx += att * (dx / dist);
+                    fy += att * (dy / dist);
+                }
+            }
+
+            cur_force[a] = Vec2f{fx, fy};
+        }
+
+        const float progress = static_cast<float>(iter) / static_cast<float>(kSuperIters);
+        const float cool = 1.0f - 0.85f * progress;
+        const float max_step = 0.12f * sqrt_k * (0.15f + 0.85f * cool);
+        applyAdaptiveSwingStep(super_pos, prev_force, cur_force, cool, max_step);
+    }
+
+    // Center super-graph on mean and scale bounding radius to 0.72 * R_world.
+    double sum_x = 0.0;
+    double sum_y = 0.0;
+    for (const Vec2f& p : super_pos) {
+        sum_x += static_cast<double>(p.x);
+        sum_y += static_cast<double>(p.y);
+    }
+    const float cx = static_cast<float>(sum_x / static_cast<double>(k_comm));
+    const float cy = static_cast<float>(sum_y / static_cast<double>(k_comm));
+
+    float max_r = 0.0f;
+    for (Vec2f& p : super_pos) {
+        p.x -= cx;
+        p.y -= cy;
+        max_r = std::max(max_r, std::hypot(p.x, p.y));
+    }
+
+    if (max_r > 1e-6f) {
+        const float scale = (0.72f * r_world) / max_r;
+        for (Vec2f& p : super_pos) {
+            p.x *= scale;
+            p.y *= scale;
+        }
+    }
+    return super_pos;
+}
+
+void normalizeLccOrganic(
+    std::span<const DocId> lcc_nodes,
+    std::vector<Vec2f>& pos,
+    std::span<Vec2f> coords) {
+    const std::size_t ln = lcc_nodes.size();
+    double sum_x = 0.0;
+    double sum_y = 0.0;
+    for (const Vec2f& p : pos) {
+        sum_x += static_cast<double>(p.x);
+        sum_y += static_cast<double>(p.y);
+    }
+    const float cx = static_cast<float>(sum_x / static_cast<double>(ln));
+    const float cy = static_cast<float>(sum_y / static_cast<double>(ln));
+
+    std::vector<float> radii(ln);
+    for (std::size_t i = 0u; i < ln; ++i) {
+        pos[i].x -= cx;
+        pos[i].y -= cy;
+        radii[i] = std::hypot(pos[i].x, pos[i].y);
+    }
+
+    std::vector<float> sorted_r = radii;
+    const std::size_t p98_idx = std::min(
+        ln - 1u, static_cast<std::size_t>(0.985 * static_cast<double>(ln)));
+    std::ranges::nth_element(
+        sorted_r, sorted_r.begin() + static_cast<std::ptrdiff_t>(p98_idx));
+    const float r_p98 = sorted_r[p98_idx];
+
+    // Softly compress only extreme outliers above p98.5 while preserving exact angles.
+    float max_r_after_soft = 0.0f;
+    if (r_p98 > 1e-6f) {
+        const float denom = std::max(r_p98, 1e-4f);
+        for (std::size_t i = 0u; i < ln; ++i) {
+            const float r = radii[i];
+            if (r > r_p98) {
+                const float r_soft =
+                    r_p98 * (1.0f + 0.22f * std::tanh((r - r_p98) / denom));
+                const float scale = r_soft / r;
+                pos[i].x *= scale;
+                pos[i].y *= scale;
+                max_r_after_soft = std::max(max_r_after_soft, r_soft);
+            } else {
+                max_r_after_soft = std::max(max_r_after_soft, r);
+            }
+        }
+    } else {
+        for (const float r : radii) {
+            max_r_after_soft = std::max(max_r_after_soft, r);
+        }
+    }
+
+    const float inv_r = (max_r_after_soft > 1e-6f) ? (1.0f / max_r_after_soft) : 1.0f;
+    for (std::size_t i = 0u; i < ln; ++i) {
+        coords[lcc_nodes[i]] = Vec2f{pos[i].x * inv_r, pos[i].y * inv_r};
+    }
+}
+
+void placeDetachedSideGallery(
+    std::vector<DocId>& outer_ring_orphans,
+    std::vector<std::vector<DocId>>& outer_pockets,
+    std::span<const NodeMeta> meta,
+    std::span<Vec2f> coords) {
+    // Detached vertical grid/tray on the right: x in [1.20, 1.34], y in [-0.55, +0.55].
+    if (!outer_ring_orphans.empty()) {
+        std::ranges::sort(outer_ring_orphans, [&meta](DocId a, DocId b) noexcept {
+            const std::uint8_t ca = (a < meta.size()) ? meta[a].primary_category_id : 0u;
+            const std::uint8_t cb = (b < meta.size()) ? meta[b].primary_category_id : 0u;
+            if (ca != cb) {
+                return ca < cb;
+            }
+            return a < b;
+        });
+
+        const std::size_t k_count = outer_ring_orphans.size();
+        const std::size_t cols = std::max<std::size_t>(
+            1u, static_cast<std::size_t>(
+                    std::round(std::sqrt(static_cast<double>(k_count) * (0.14 / 1.10)))));
+        const std::size_t rows = (k_count + cols - 1u) / cols;
+
+        for (std::size_t i = 0u; i < k_count; ++i) {
+            const std::size_t row = i / cols;
+            const std::size_t col = i % cols;
+            const float x = (cols == 1u)
+                                ? 1.27f
+                                : (1.20f + 0.14f * (static_cast<float>(col) /
+                                                    static_cast<float>(cols - 1u)));
+            const float y = (rows == 1u)
+                                ? 0.0f
+                                : (-0.55f + 1.10f * (static_cast<float>(row) /
+                                                     static_cast<float>(rows - 1u)));
+            coords[outer_ring_orphans[i]] = Vec2f{x, y};
+        }
+    }
+
+    // Second detached vertical column further right: x in [1.45, 1.60], y in [-0.65, +0.65].
+    if (!outer_pockets.empty()) {
+        std::ranges::sort(outer_pockets, [](const auto& a, const auto& b) noexcept {
+            if (a.size() != b.size()) {
+                return a.size() > b.size();
+            }
+            return a.front() < b.front();
+        });
+
+        const std::size_t m_count = outer_pockets.size();
+        const std::size_t cols = std::max<std::size_t>(
+            1u, static_cast<std::size_t>(
+                    std::round(std::sqrt(static_cast<double>(m_count) * (0.15 / 1.30)))));
+        const std::size_t rows = (m_count + cols - 1u) / cols;
+
+        const float dx_grid =
+            (cols > 1u) ? (0.15f / static_cast<float>(cols - 1u)) : 0.15f;
+        const float dy_grid =
+            (rows > 1u) ? (1.30f / static_cast<float>(rows)) : 1.30f;
+        const float max_cell_r = 0.38f * std::min(dx_grid, dy_grid);
+
+        for (std::size_t p_idx = 0u; p_idx < m_count; ++p_idx) {
+            const auto& comp = outer_pockets[p_idx];
+            const std::size_t row = p_idx / cols;
+            const std::size_t col = p_idx % cols;
+
+            const float cx = (cols == 1u)
+                                 ? 1.525f
+                                 : (1.45f + 0.15f * (static_cast<float>(col) /
+                                                     static_cast<float>(cols - 1u)));
+            const float cy = (rows == 1u)
+                                 ? 0.0f
+                                 : (-0.65f + 1.30f * ((static_cast<float>(row) + 0.5f) /
+                                                      static_cast<float>(rows)));
+
+            const float pocket_r = std::min(
+                {0.035f, max_cell_r, 0.012f * std::sqrt(static_cast<float>(comp.size()))});
+
+            for (std::size_t j = 0u; j < comp.size(); ++j) {
+                const float local_frac =
+                    (static_cast<float>(j) + 0.5f) / static_cast<float>(comp.size());
+                const float lr = pocket_r * std::sqrt(local_frac);
+                const float la = static_cast<float>(j) * kGoldenAngle;
+                coords[comp[j]] = Vec2f{cx + lr * std::cos(la), cy + lr * std::sin(la)};
+            }
+        }
     }
 }
 
@@ -1064,7 +1516,7 @@ std::vector<Vec2f> computeGlobalLayout(
         }
     }
 
-    // 2. Layout LCC via community-seeded initialization + Barnes-Hut ForceAtlas2.
+    // 2. Three-stage organic LinLog ForceAtlas2 layout for the LCC.
     if (lcc_nodes.size() == 1u) {
         coords[lcc_nodes[0]] = Vec2f{0.0f, 0.0f};
     } else if (lcc_nodes.size() > 1u) {
@@ -1074,7 +1526,31 @@ std::vector<Vec2f> computeGlobalLayout(
             global_to_local[lcc_nodes[i]] = static_cast<std::int32_t>(i);
         }
 
-        // Community-seeded initial positions.
+        // Build compact CSR adjacency for LCC local indices.
+        LocalLccGraph lcc{};
+        lcc.row_ptr.assign(ln + 1u, 0u);
+        for (std::size_t i = 0u; i < ln; ++i) {
+            const DocId u = lcc_nodes[i];
+            lcc.row_ptr[i + 1u] = sym.row_ptr[static_cast<std::size_t>(u) + 1u] - sym.row_ptr[u];
+        }
+        for (std::size_t i = 1u; i <= ln; ++i) {
+            lcc.row_ptr[i] += lcc.row_ptr[i - 1u];
+        }
+        lcc.col_idx.resize(lcc.row_ptr[ln]);
+        lcc.edge_w.resize(lcc.row_ptr[ln]);
+        for (std::size_t i = 0u; i < ln; ++i) {
+            const DocId u = lcc_nodes[i];
+            const EdgeOffset sb = sym.row_ptr[u];
+            const EdgeOffset se = sym.row_ptr[static_cast<std::size_t>(u) + 1u];
+            EdgeOffset dst = lcc.row_ptr[i];
+            for (EdgeOffset k = sb; k < se; ++k) {
+                lcc.col_idx[dst] = global_to_local[sym.col_idx[k]];
+                lcc.edge_w[dst] = static_cast<float>(sym.weight[k]);
+                ++dst;
+            }
+        }
+
+        // Group LCC vertices by community_id into K dense super-nodes (0..K-1).
         std::vector<std::uint16_t> comm_ids;
         comm_ids.reserve(ln);
         for (const DocId u : lcc_nodes) {
@@ -1085,107 +1561,80 @@ std::vector<Vec2f> computeGlobalLayout(
         const auto uniq = std::ranges::unique(unique_comms);
         unique_comms.erase(uniq.begin(), uniq.end());
 
+        const std::size_t k_comm = unique_comms.size();
+        std::vector<std::uint32_t> node_comm_idx(ln, 0u);
+        std::vector<std::uint32_t> comm_sizes(k_comm, 0u);
+        for (std::size_t i = 0u; i < ln; ++i) {
+            const auto it = std::ranges::lower_bound(unique_comms, comm_ids[i]);
+            const auto c_idx =
+                static_cast<std::uint32_t>(std::distance(unique_comms.begin(), it));
+            node_comm_idx[i] = c_idx;
+            ++comm_sizes[c_idx];
+        }
+
+        const float r_world = 40.0f * std::sqrt(static_cast<float>(ln));
         std::uint64_t rng = static_cast<std::uint64_t>(params.seed) + 0x243f6a8885a308d3ULL;
+
+        // Stage 1: Multi-level community super-graph layout.
+        const std::vector<Vec2f> super_pos = computeSuperGraphCentroids(
+            node_comm_idx, comm_sizes, lcc, r_world, params.theta, rng);
+
+        // Stage 2: Community-anchored initialization + scale-invariant LinLog ForceAtlas2.
         std::vector<Vec2f> pos(ln);
         std::vector<float> mass(ln, 1.0f);
+        std::vector<float> inv_deg_factor(ln, 1.0f);
+        double total_mass_d = 0.0;
 
         for (std::size_t i = 0u; i < ln; ++i) {
-            const DocId u = lcc_nodes[i];
-            const std::uint32_t deg =
-                sym.row_ptr[static_cast<std::size_t>(u) + 1u] - sym.row_ptr[u];
-            mass[i] = static_cast<float>(deg) + 1.0f;
+            const std::uint32_t deg_i = lcc.row_ptr[i + 1u] - lcc.row_ptr[i];
+            const float deg_f = static_cast<float>(deg_i);
+            const float m_i = 1.0f + 1.5f * std::log2(1.0f + deg_f);
+            mass[i] = m_i;
+            total_mass_d += static_cast<double>(m_i);
+            inv_deg_factor[i] = 1.0f / (1.0f + 0.15f * std::sqrt(deg_f));
 
-            const float angle_jitter = randomUnitFloat(rng) * 2.0f * kPi;
-            const float rad_jitter = 0.14f * std::sqrt(randomUnitFloat(rng));
-            if (unique_comms.size() > 1u) {
-                const auto it = std::ranges::lower_bound(unique_comms, comm_ids[i]);
-                const std::size_t c_idx =
-                    static_cast<std::size_t>(std::distance(unique_comms.begin(), it));
-                const float c_frac =
-                    (static_cast<float>(c_idx) + 0.5f) / static_cast<float>(unique_comms.size());
-                const float c_rad = 0.25f + 0.55f * std::sqrt(c_frac);
-                const float c_ang = static_cast<float>(c_idx) * kGoldenAngle;
-                pos[i].x = c_rad * std::cos(c_ang) + rad_jitter * std::cos(angle_jitter);
-                pos[i].y = c_rad * std::sin(c_ang) + rad_jitter * std::sin(angle_jitter);
-            } else {
-                const float frac =
-                    (static_cast<float>(i) + 0.5f) / static_cast<float>(ln);
-                const float r = 0.75f * std::sqrt(frac);
-                const float ang = static_cast<float>(i) * kGoldenAngle + 0.15f * randomUnitFloat(rng);
-                pos[i].x = r * std::cos(ang);
-                pos[i].y = r * std::sin(ang);
-            }
+            const std::size_t c_idx = node_comm_idx[i];
+            const float sc_ratio =
+                static_cast<float>(comm_sizes[c_idx]) / static_cast<float>(ln);
+            const float sigma =
+                0.22f * r_world * std::sqrt(sc_ratio) / (1.0f + 0.08f * std::log1p(deg_f));
+            const Vec2f jitter = randomGaussian2D(rng);
+            pos[i].x = super_pos[c_idx].x + jitter.x * sigma;
+            pos[i].y = super_pos[c_idx].y + jitter.y * sigma;
         }
 
-        // Build compact CSR adjacency for LCC local indices.
-        std::vector<EdgeOffset> lcc_row_ptr(ln + 1u, 0u);
-        for (std::size_t i = 0u; i < ln; ++i) {
-            const DocId u = lcc_nodes[i];
-            lcc_row_ptr[i + 1u] = sym.row_ptr[static_cast<std::size_t>(u) + 1u] - sym.row_ptr[u];
-        }
-        for (std::size_t i = 1u; i <= ln; ++i) {
-            lcc_row_ptr[i] += lcc_row_ptr[i - 1u];
-        }
-        std::vector<std::int32_t> lcc_col_idx(lcc_row_ptr[ln]);
-        std::vector<float> lcc_edge_w(lcc_row_ptr[ln]);
-        for (std::size_t i = 0u; i < ln; ++i) {
-            const DocId u = lcc_nodes[i];
-            const EdgeOffset sb = sym.row_ptr[u];
-            const EdgeOffset se = sym.row_ptr[static_cast<std::size_t>(u) + 1u];
-            EdgeOffset dst = lcc_row_ptr[i];
-            for (EdgeOffset k = sb; k < se; ++k) {
-                lcc_col_idx[dst] = global_to_local[sym.col_idx[k]];
-                lcc_edge_w[dst] = static_cast<float>(sym.weight[k]);
-                ++dst;
-            }
-        }
+        const float avg_m = static_cast<float>(total_mass_d / static_cast<double>(ln));
+        const float avg_deg = std::max(
+            1.0f, static_cast<float>(lcc.col_idx.size()) / static_cast<float>(ln));
+        const float rep_k = params.scaling * (r_world / static_cast<float>(ln)) *
+                            (avg_deg / (avg_m * avg_m)) * 1.4f;
+        const float grav_k = params.gravity * 0.015f * (avg_deg / avg_m);
+        const float inv_r_world = 1.0f / std::max(r_world, 1e-4f);
+        const float theta2 = params.theta * params.theta;
+        const float eps2 = 0.25f;
+        const std::uint32_t total_iters = std::max<std::uint32_t>(1u, params.iterations);
 
         std::vector<Vec2f> prev_force(ln);
         std::vector<Vec2f> cur_force(ln);
         std::vector<QuadNode> tree;
         tree.reserve(ln * 2u + 64u);
 
-        const float theta2 = params.theta * params.theta;
-        const float rep_k = 0.04f * params.scaling;
-        const float eps2 = 1e-4f;
-        const std::uint32_t total_iters = std::max<std::uint32_t>(1u, params.iterations);
-
+        const std::ptrdiff_t s_ln = static_cast<std::ptrdiff_t>(ln);
         for (std::uint32_t iter = 0u; iter < total_iters; ++iter) {
-            float min_x = pos[0].x;
-            float max_x = pos[0].x;
-            float min_y = pos[0].y;
-            float max_y = pos[0].y;
-            for (std::size_t i = 1u; i < ln; ++i) {
-                min_x = std::min(min_x, pos[i].x);
-                max_x = std::max(max_x, pos[i].x);
-                min_y = std::min(min_y, pos[i].y);
-                max_y = std::max(max_y, pos[i].y);
-            }
+            buildBarnesHutTree(pos, mass, tree);
 
-            const float half_span =
-                std::max({(max_x - min_x) * 0.5f, (max_y - min_y) * 0.5f, 1e-2f}) * 1.05f;
-            const float root_cx = (min_x + max_x) * 0.5f;
-            const float root_cy = (min_y + max_y) * 0.5f;
-
-            tree.clear();
-            tree.push_back(QuadNode{root_cx, root_cy, half_span, 0.0f, 0.0f, 0.0f, -1, {-1, -1, -1, -1}});
-            for (std::size_t i = 0u; i < ln; ++i) {
-                insertBodyIterative(
-                    tree, 0, static_cast<std::int32_t>(i), pos[i].x, pos[i].y, mass[i]);
-            }
-
-            const std::ptrdiff_t s_ln = static_cast<std::ptrdiff_t>(ln);
 #ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 64)
+#pragma omp parallel for schedule(dynamic, 64) if (ln >= 256u)
 #endif
             for (std::ptrdiff_t si = 0; si < s_ln; ++si) {
                 const std::size_t i = static_cast<std::size_t>(si);
                 const float px = pos[i].x;
                 const float py = pos[i].y;
                 const float mi = mass[i];
+                const float idf = inv_deg_factor[i];
 
-                float fx = -params.gravity * mi * px;
-                float fy = -params.gravity * mi * py;
+                float fx = -grav_k * mi * px * inv_r_world;
+                float fy = -grav_k * mi * py * inv_r_world;
 
                 // Iterative Barnes-Hut repulsion traversal (zero per-thread heap allocs).
                 std::array<std::int32_t, 128> stack{};
@@ -1218,14 +1667,17 @@ std::vector<Vec2f> computeGlobalLayout(
                     }
                 }
 
-                // Linear attraction along undirected edges.
-                const EdgeOffset eb = lcc_row_ptr[i];
-                const EdgeOffset ee = lcc_row_ptr[i + 1u];
+                // LinLog attraction along undirected LCC edges.
+                const EdgeOffset eb = lcc.row_ptr[i];
+                const EdgeOffset ee = lcc.row_ptr[i + 1u];
                 for (EdgeOffset k = eb; k < ee; ++k) {
-                    const std::size_t j = static_cast<std::size_t>(lcc_col_idx[k]);
-                    const float w = lcc_edge_w[k];
-                    fx += w * (pos[j].x - px);
-                    fy += w * (pos[j].y - py);
+                    const std::size_t j = static_cast<std::size_t>(lcc.col_idx[k]);
+                    const float dx = pos[j].x - px;
+                    const float dy = pos[j].y - py;
+                    const float dist = std::sqrt(dx * dx + dy * dy + 1e-4f);
+                    const float att = lcc.edge_w[k] * std::log1p(dist) * idf;
+                    fx += att * (dx / dist);
+                    fy += att * (dy / dist);
                 }
 
                 cur_force[i] = Vec2f{fx, fy};
@@ -1234,122 +1686,16 @@ std::vector<Vec2f> computeGlobalLayout(
             const float progress =
                 static_cast<float>(iter) / static_cast<float>(total_iters);
             const float cool = 1.0f - 0.85f * progress;
-            const float max_step = 0.16f * cool + 0.008f;
-
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static)
-#endif
-            for (std::ptrdiff_t si = 0; si < s_ln; ++si) {
-                const std::size_t i = static_cast<std::size_t>(si);
-                const float fx = cur_force[i].x;
-                const float fy = cur_force[i].y;
-                const float pfx = prev_force[i].x;
-                const float pfy = prev_force[i].y;
-
-                const float swx = fx - pfx;
-                const float swy = fy - pfy;
-                const float trx = 0.5f * (fx + pfx);
-                const float try_val = 0.5f * (fy + pfy);
-
-                const float swing = std::hypot(swx, swy);
-                const float traction = std::hypot(trx, try_val);
-                const float speed = cool * 0.25f * (traction + 0.5f) / (swing + 1.0f);
-
-                float disp_x = fx * speed;
-                float disp_y = fy * speed;
-                const float disp_len = std::hypot(disp_x, disp_y);
-                if (disp_len > max_step && disp_len > 1e-8f) {
-                    const float scale = max_step / disp_len;
-                    disp_x *= scale;
-                    disp_y *= scale;
-                }
-
-                pos[i].x += disp_x;
-                pos[i].y += disp_y;
-                prev_force[i] = cur_force[i];
-            }
+            const float max_step = 0.06f * r_world * (0.15f + 0.85f * cool);
+            applyAdaptiveSwingStep(pos, prev_force, cur_force, cool, max_step);
         }
 
-        // Center LCC at origin and normalize maximum radius to 1.0.
-        double sum_x = 0.0;
-        double sum_y = 0.0;
-        for (const Vec2f& p : pos) {
-            sum_x += static_cast<double>(p.x);
-            sum_y += static_cast<double>(p.y);
-        }
-        const float cx = static_cast<float>(sum_x / static_cast<double>(ln));
-        const float cy = static_cast<float>(sum_y / static_cast<double>(ln));
-
-        float max_r = 0.0f;
-        for (Vec2f& p : pos) {
-            p.x -= cx;
-            p.y -= cy;
-            max_r = std::max(max_r, std::hypot(p.x, p.y));
-        }
-
-        const float inv_r = (max_r > 1e-6f) ? (1.0f / max_r) : 1.0f;
-        for (std::size_t i = 0u; i < ln; ++i) {
-            coords[lcc_nodes[i]] = Vec2f{pos[i].x * inv_r, pos[i].y * inv_r};
-        }
+        // Stage 3a: Center LCC and softly compress extreme outliers before normalizing max_r to 1.0.
+        normalizeLccOrganic(lcc_nodes, pos, coords);
     }
 
-    // 3. Place DeadEndOrphan / DisguisedDeadEndOrphan on structured outer ring r in [1.20, 1.34].
-    if (!outer_ring_orphans.empty()) {
-        std::ranges::sort(outer_ring_orphans, [&meta](DocId a, DocId b) noexcept {
-            const std::uint8_t ca = (a < meta.size()) ? meta[a].primary_category_id : 0u;
-            const std::uint8_t cb = (b < meta.size()) ? meta[b].primary_category_id : 0u;
-            if (ca != cb) {
-                return ca < cb;
-            }
-            return a < b;
-        });
-
-        const std::size_t k_count = outer_ring_orphans.size();
-        for (std::size_t i = 0u; i < k_count; ++i) {
-            const float angle = (2.0f * kPi * static_cast<float>(i)) /
-                                static_cast<float>(k_count);
-            const float band =
-                std::fmod(static_cast<float>(i) * kGoldenRatioFrac, 1.0f);
-            const float radius = 1.20f + 0.14f * band;
-            const DocId u = outer_ring_orphans[i];
-            coords[u] = Vec2f{radius * std::cos(angle), radius * std::sin(angle)};
-        }
-    }
-
-    // 4. Place isolated non-LCC components / OrphanGroup in outer cluster pockets r in [1.42, 1.62].
-    if (!outer_pockets.empty()) {
-        std::ranges::sort(outer_pockets, [](const auto& a, const auto& b) noexcept {
-            if (a.size() != b.size()) {
-                return a.size() > b.size();
-            }
-            return a.front() < b.front();
-        });
-
-        const std::size_t m_count = outer_pockets.size();
-        for (std::size_t p_idx = 0u; p_idx < m_count; ++p_idx) {
-            const auto& comp = outer_pockets[p_idx];
-            const float center_angle =
-                (2.0f * kPi * static_cast<float>(p_idx)) / static_cast<float>(m_count);
-            const float ring_frac =
-                std::fmod(static_cast<float>(p_idx) * kGoldenRatioFrac, 1.0f);
-            const float center_r = 1.48f + 0.08f * ring_frac;  // [1.48, 1.56]
-            const float cx = center_r * std::cos(center_angle);
-            const float cy = center_r * std::sin(center_angle);
-
-            const float angular_cap =
-                (m_count > 1u) ? (0.55f * kPi * center_r / static_cast<float>(m_count)) : 0.055f;
-            const float pocket_r = std::min(
-                {0.055f, angular_cap, 0.012f * std::sqrt(static_cast<float>(comp.size()))});
-
-            for (std::size_t j = 0u; j < comp.size(); ++j) {
-                const float local_frac =
-                    (static_cast<float>(j) + 0.5f) / static_cast<float>(comp.size());
-                const float lr = pocket_r * std::sqrt(local_frac);
-                const float la = static_cast<float>(j) * kGoldenAngle + center_angle;
-                coords[comp[j]] = Vec2f{cx + lr * std::cos(la), cy + lr * std::sin(la)};
-            }
-        }
-    }
+    // Stage 3b: Place DeadEndOrphan/DisguisedDeadEndOrphan & OrphanGroup in detached right columns.
+    placeDetachedSideGallery(outer_ring_orphans, outer_pockets, meta, coords);
 
     return coords;
 }

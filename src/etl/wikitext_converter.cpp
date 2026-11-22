@@ -662,6 +662,489 @@ struct ParsedTemplate {
     return out;
 }
 
+enum class ArtifactTokenKind : std::uint8_t { None, Space, Sep, Dash, Wrapper };
+
+struct ArtifactToken {
+    ArtifactTokenKind kind = ArtifactTokenKind::None;
+    std::size_t len = 0u;
+};
+
+[[nodiscard]] ArtifactToken matchArtifactTokenAt(std::string_view sv, std::size_t pos) noexcept {
+    if (pos >= sv.size()) {
+        return {};
+    }
+    const char c = sv[pos];
+    if (isAsciiSpace(c)) {
+        return {ArtifactTokenKind::Space, 1u};
+    }
+    if (c == ';' || c == ',' || c == '|' || c == '/' || c == ':') {
+        return {ArtifactTokenKind::Sep, 1u};
+    }
+    if (c == '-') {
+        return {ArtifactTokenKind::Dash, 1u};
+    }
+    if (c == '(' || c == ')' || c == '[' || c == ']') {
+        return {ArtifactTokenKind::Wrapper, 1u};
+    }
+    const std::string_view tail = sv.substr(pos);
+    if (tail.starts_with("\xC2\xA0")) {
+        return {ArtifactTokenKind::Space, 2u};  // NBSP
+    }
+    if (tail.starts_with("\xC2\xB7")) {
+        return {ArtifactTokenKind::Sep, 2u};  // middot
+    }
+    if (tail.starts_with("\xE2\x80\xA2")) {
+        return {ArtifactTokenKind::Sep, 3u};  // bullet
+    }
+    if (tail.starts_with("\xE2\x80\x94") ||  // em-dash
+        tail.starts_with("\xE2\x80\x93") ||  // en-dash
+        tail.starts_with("\xE2\x88\x92")) {  // minus
+        return {ArtifactTokenKind::Dash, 3u};
+    }
+    return {};
+}
+
+[[nodiscard]] ArtifactToken matchTrailingArtifactToken(
+    std::string_view sv, std::size_t min_pos, std::size_t end_pos) noexcept {
+    if (end_pos <= min_pos) {
+        return {};
+    }
+    const char last = sv[end_pos - 1u];
+    if (isAsciiSpace(last)) {
+        return {ArtifactTokenKind::Space, 1u};
+    }
+    if (last == ';' || last == ',' || last == '|') {
+        return {ArtifactTokenKind::Sep, 1u};
+    }
+    if (last == '-') {
+        return {ArtifactTokenKind::Dash, 1u};
+    }
+    const std::size_t avail = end_pos - min_pos;
+    if (avail >= 2u) {
+        const std::string_view tail2 = sv.substr(end_pos - 2u, 2u);
+        if (tail2 == "\xC2\xA0") {
+            return {ArtifactTokenKind::Space, 2u};
+        }
+        if (tail2 == "\xC2\xB7") {
+            return {ArtifactTokenKind::Sep, 2u};
+        }
+    }
+    if (avail >= 3u) {
+        const std::string_view tail3 = sv.substr(end_pos - 3u, 3u);
+        if (tail3 == "\xE2\x80\xA2") {
+            return {ArtifactTokenKind::Sep, 3u};
+        }
+        if (tail3 == "\xE2\x80\x94" || tail3 == "\xE2\x80\x93" || tail3 == "\xE2\x88\x92") {
+            return {ArtifactTokenKind::Dash, 3u};
+        }
+    }
+    return {};
+}
+
+[[nodiscard]] bool isEmptyWrapperContent(
+    std::string_view inner, bool is_html, bool require_balanced_tags) noexcept {
+    int tag_depth = 0;
+    std::size_t pos = 0u;
+    while (pos < inner.size()) {
+        if (is_html && inner[pos] == '<') {
+            const std::size_t gt = inner.find('>', pos + 1u);
+            if (gt == std::string_view::npos) {
+                return false;
+            }
+            const std::string_view tag = trimAscii(inner.substr(pos + 1u, gt - pos - 1u));
+            if (require_balanced_tags) {
+                const bool self_closing = !tag.empty() && tag.back() == '/';
+                if (!self_closing) {
+                    if (!tag.empty() && tag.front() == '/') {
+                        --tag_depth;
+                        if (tag_depth < 0) {
+                            return false;
+                        }
+                    } else if (!startsWithCaseInsensitive(tag, "br") &&
+                               !startsWithCaseInsensitive(tag, "hr")) {
+                        ++tag_depth;
+                    }
+                }
+            }
+            pos = gt + 1u;
+            continue;
+        }
+        if (is_html && inner[pos] == '&') {
+            const std::string_view tail = inner.substr(pos);
+            if (startsWithCaseInsensitive(tail, "&nbsp;")) {
+                pos += 6u;
+                continue;
+            }
+            if (startsWithCaseInsensitive(tail, "&ndash;") ||
+                startsWithCaseInsensitive(tail, "&mdash;") ||
+                startsWithCaseInsensitive(tail, "&minus;")) {
+                pos += 7u;
+                continue;
+            }
+        }
+        const ArtifactToken tok = matchArtifactTokenAt(inner, pos);
+        if (tok.kind == ArtifactTokenKind::None) {
+            return false;
+        }
+        pos += tok.len;
+    }
+    return !require_balanced_tags || tag_depth == 0;
+}
+
+[[nodiscard]] bool isEffectivelyEmptyHtmlCell(std::string_view html) noexcept {
+    return isEmptyWrapperContent(html, true, false);
+}
+
+[[nodiscard]] std::string cleanWrapperBody(std::string_view inner, bool is_html) {
+    std::size_t start = 0u;
+    while (start < inner.size()) {
+        if (is_html && inner[start] == '<') {
+            break;
+        }
+        const ArtifactToken tok = matchArtifactTokenAt(inner, start);
+        if (tok.kind == ArtifactTokenKind::Space) {
+            start += tok.len;
+            continue;
+        }
+        if (tok.kind == ArtifactTokenKind::Sep) {
+            // Preserve leading slash when directly preceding text (e.g. (/usr/bin)).
+            if (inner[start] == '/') {
+                const std::size_t after = start + tok.len;
+                const ArtifactToken next_tok = matchArtifactTokenAt(inner, after);
+                if (after < inner.size() && inner[after] != '<' &&
+                    next_tok.kind != ArtifactTokenKind::Space &&
+                    next_tok.kind != ArtifactTokenKind::Sep) {
+                    break;
+                }
+            }
+            // Preserve ':' at start unless followed by space/sep.
+            if (inner[start] == ':') {
+                const std::size_t after = start + tok.len;
+                const ArtifactToken next_tok = matchArtifactTokenAt(inner, after);
+                if (after < inner.size() && next_tok.kind != ArtifactTokenKind::Space &&
+                    next_tok.kind != ArtifactTokenKind::Sep) {
+                    break;
+                }
+            }
+            start += tok.len;
+            continue;
+        }
+        if (tok.kind == ArtifactTokenKind::Dash) {
+            const std::size_t after = start + tok.len;
+            const ArtifactToken next_tok = matchArtifactTokenAt(inner, after);
+            if (after == inner.size() || (is_html && inner[after] == '<') ||
+                next_tok.kind == ArtifactTokenKind::Space ||
+                next_tok.kind == ArtifactTokenKind::Sep ||
+                next_tok.kind == ArtifactTokenKind::Dash) {
+                start += tok.len;
+                continue;
+            }
+            break;
+        }
+        break;
+    }
+
+    std::size_t end = inner.size();
+    while (end > start) {
+        if (is_html && inner[end - 1u] == '>') {
+            break;
+        }
+        const ArtifactToken tok = matchTrailingArtifactToken(inner, start, end);
+        if (tok.kind == ArtifactTokenKind::Space || tok.kind == ArtifactTokenKind::Sep) {
+            end -= tok.len;
+            continue;
+        }
+        if (tok.kind == ArtifactTokenKind::Dash) {
+            // Strip trailing dash only if preceded by space (preserves open ranges like (1990–)).
+            const std::size_t before = end - tok.len;
+            const ArtifactToken prev_tok = matchTrailingArtifactToken(inner, start, before);
+            if (before == start || prev_tok.kind == ArtifactTokenKind::Space) {
+                end = before;
+                continue;
+            }
+            break;
+        }
+        break;
+    }
+
+    return std::string(inner.substr(start, end - start));
+}
+
+void stripEmptyInlineTagsOnce(std::string& s) {
+    constexpr std::array<std::string_view, 8> kEmptyStripTags = {
+        "b", "i", "u", "s", "small", "sup", "sub", "span",
+    };
+    std::string out;
+    out.reserve(s.size());
+    std::size_t pos = 0u;
+    while (pos < s.size()) {
+        if (s[pos] == '<') {
+            const std::size_t gt = s.find('>', pos + 1u);
+            if (gt != std::string_view::npos) {
+                const std::string_view raw_tag = trimAscii(std::string_view(s).substr(pos + 1u, gt - pos - 1u));
+                if (!raw_tag.empty() && raw_tag.front() != '/' && raw_tag.back() != '/') {
+                    std::size_t name_end = 0u;
+                    while (name_end < raw_tag.size() && !isAsciiSpace(raw_tag[name_end])) {
+                        ++name_end;
+                    }
+                    const std::string tag_name = toAsciiLower(raw_tag.substr(0u, name_end));
+                    bool is_target = false;
+                    for (const std::string_view cand : kEmptyStripTags) {
+                        if (tag_name == cand) {
+                            is_target = true;
+                            break;
+                        }
+                    }
+                    if (is_target) {
+                        std::size_t scan = gt + 1u;
+                        bool saw_space = false;
+                        while (scan < s.size() && isAsciiSpace(s[scan])) {
+                            saw_space = true;
+                            ++scan;
+                        }
+                        const std::string close_tag = std::format("</{}>", tag_name);
+                        if (startsWithCaseInsensitive(std::string_view(s).substr(scan), close_tag)) {
+                            const std::size_t after = scan + close_tag.size();
+                            if (saw_space && !out.empty() && !isAsciiSpace(out.back()) &&
+                                after < s.size() && !isAsciiSpace(s[after])) {
+                                out.push_back(' ');
+                            }
+                            pos = after;
+                            continue;
+                        }
+                    }
+                }
+                out.append(s, pos, gt + 1u - pos);
+                pos = gt + 1u;
+                continue;
+            }
+        }
+        out.push_back(s[pos++]);
+    }
+    s.swap(out);
+}
+
+void cleanWrappersPass(std::string& s, bool is_html) {
+    std::string out;
+    out.reserve(s.size());
+    std::vector<std::pair<std::size_t, char>> open_stack;
+    bool in_code = false;
+
+    for (std::size_t pos = 0u; pos < s.size(); ++pos) {
+        if (is_html && s[pos] == '<') {
+            const std::size_t gt = s.find('>', pos + 1u);
+            if (gt != std::string_view::npos) {
+                const std::string_view tag_body =
+                    trimAscii(std::string_view(s).substr(pos + 1u, gt - pos - 1u));
+                if (startsWithCaseInsensitive(tag_body, "code") &&
+                    (tag_body.size() == 4u || isAsciiSpace(tag_body[4]))) {
+                    in_code = true;
+                    open_stack.clear();
+                } else if (startsWithCaseInsensitive(tag_body, "/code")) {
+                    in_code = false;
+                    open_stack.clear();
+                }
+                out.append(s, pos, gt + 1u - pos);
+                pos = gt;
+                continue;
+            }
+        }
+
+        const char ch = s[pos];
+        if (!in_code && (ch == '(' || ch == '[')) {
+            open_stack.emplace_back(out.size(), ch);
+            out.push_back(ch);
+            continue;
+        }
+
+        if (!in_code && (ch == ')' || ch == ']')) {
+            const char expected_open = (ch == ')') ? '(' : '[';
+            if (!open_stack.empty() && open_stack.back().second == expected_open) {
+                const std::size_t open_pos = open_stack.back().first;
+                open_stack.pop_back();
+                const std::string_view inner = std::string_view(out).substr(open_pos + 1u);
+
+                if (isEmptyWrapperContent(inner, is_html, true)) {
+                    const bool preserve_call =
+                        inner.empty() && open_pos > 0u &&
+                        (std::isalnum(static_cast<unsigned char>(out[open_pos - 1u])) != 0 ||
+                         out[open_pos - 1u] == '_');
+                    if (preserve_call) {
+                        out.push_back(ch);
+                        continue;
+                    }
+                    out.resize(open_pos);
+                    const bool next_is_end = (pos + 1u == s.size());
+                    const char next_ch = next_is_end ? '\0' : s[pos + 1u];
+                    const bool next_is_space = !next_is_end && isAsciiSpace(next_ch);
+                    const bool next_is_punct =
+                        !next_is_end && (next_ch == '.' || next_ch == ',' || next_ch == ';' ||
+                                         next_ch == ':' || next_ch == '!' || next_ch == '?' ||
+                                         next_ch == ')' || next_ch == ']');
+                    if (!out.empty() && isAsciiSpace(out.back()) &&
+                        (next_is_end || next_is_space || next_is_punct)) {
+                        out.pop_back();
+                    } else if ((out.empty() || isAsciiSpace(out.back()) ||
+                                out.back() == '(' || out.back() == '[') &&
+                               next_is_space) {
+                        ++pos;
+                    }
+                    continue;
+                }
+
+                std::string cleaned_inner = cleanWrapperBody(inner, is_html);
+                if (cleaned_inner.empty()) {
+                    out.resize(open_pos);
+                    const bool next_is_end = (pos + 1u == s.size());
+                    const char next_ch = next_is_end ? '\0' : s[pos + 1u];
+                    if (!out.empty() && isAsciiSpace(out.back()) &&
+                        (next_is_end || isAsciiSpace(next_ch))) {
+                        out.pop_back();
+                    }
+                    continue;
+                }
+                out.resize(open_pos + 1u);
+                out.append(cleaned_inner);
+                out.push_back(ch);
+                continue;
+            }
+            open_stack.clear();
+        }
+
+        out.push_back(ch);
+    }
+
+    s.swap(out);
+}
+
+void collapsePunctuationPass(std::string& s, bool is_html) {
+    std::string out;
+    out.reserve(s.size());
+    bool in_code = false;
+
+    for (std::size_t pos = 0u; pos < s.size(); ++pos) {
+        if (is_html && s[pos] == '<') {
+            const std::size_t gt = s.find('>', pos + 1u);
+            if (gt != std::string_view::npos) {
+                const std::string_view tag_body =
+                    trimAscii(std::string_view(s).substr(pos + 1u, gt - pos - 1u));
+                if (startsWithCaseInsensitive(tag_body, "code") &&
+                    (tag_body.size() == 4u || isAsciiSpace(tag_body[4]))) {
+                    in_code = true;
+                } else if (startsWithCaseInsensitive(tag_body, "/code")) {
+                    in_code = false;
+                }
+                out.append(s, pos, gt + 1u - pos);
+                pos = gt;
+                continue;
+            }
+        }
+
+        const char ch = s[pos];
+        if (!in_code) {
+            if (isAsciiSpace(ch)) {
+                if (out.empty() || isAsciiSpace(out.back()) ||
+                    out.back() == '(' || out.back() == '[') {
+                    continue;
+                }
+                out.push_back(' ');
+                continue;
+            }
+            if (ch == ',' || ch == ';') {
+                while (!out.empty() && isAsciiSpace(out.back())) {
+                    out.pop_back();
+                }
+                if (!out.empty() && (out.back() == ',' || out.back() == ';')) {
+                    if (ch == ',' && out.back() == ';') {
+                        continue;
+                    }
+                    if (ch == ';' && out.back() == ',') {
+                        continue;
+                    }
+                    continue;
+                }
+                if (!out.empty() && (out.back() == '(' || out.back() == '[')) {
+                    continue;
+                }
+                out.push_back(ch);
+                continue;
+            }
+            if (ch == '.') {
+                const bool next_boundary =
+                    (pos + 1u == s.size()) || isAsciiSpace(s[pos + 1u]) ||
+                    s[pos + 1u] == '<' || s[pos + 1u] == ')' || s[pos + 1u] == ']';
+                if (next_boundary) {
+                    while (!out.empty() && isAsciiSpace(out.back())) {
+                        out.pop_back();
+                    }
+                }
+                out.push_back(ch);
+                continue;
+            }
+        }
+
+        out.push_back(ch);
+    }
+
+    while (!out.empty() && isAsciiSpace(out.back())) {
+        out.pop_back();
+    }
+    s.swap(out);
+}
+
+void cleanRenderedArtifacts(std::string& s, bool is_html) {
+    for (int pass = 0; pass < 4; ++pass) {
+        const std::string before = s;
+        if (is_html) {
+            stripEmptyInlineTagsOnce(s);
+        }
+        cleanWrappersPass(s, is_html);
+        collapsePunctuationPass(s, is_html);
+        if (s == before) {
+            break;
+        }
+    }
+}
+
+void trimInfoboxCellEdges(std::string& cell_html) {
+    while (!cell_html.empty()) {
+        const std::string before = cell_html;
+        const std::string_view trimmed = trimAscii(cell_html);
+        if (trimmed.size() != cell_html.size()) {
+            cell_html.assign(trimmed);
+        }
+        if (startsWithCaseInsensitive(cell_html, "<br/>")) {
+            cell_html.erase(0u, 5u);
+            continue;
+        }
+        if (startsWithCaseInsensitive(cell_html, "<br>")) {
+            cell_html.erase(0u, 4u);
+            continue;
+        }
+        if (!cell_html.empty() && (cell_html.front() == ';' || cell_html.front() == ',')) {
+            cell_html.erase(0u, 1u);
+            continue;
+        }
+        if (cell_html.size() >= 5u &&
+            startsWithCaseInsensitive(std::string_view(cell_html).substr(cell_html.size() - 5u), "<br/>")) {
+            cell_html.erase(cell_html.size() - 5u);
+            continue;
+        }
+        if (cell_html.size() >= 4u &&
+            startsWithCaseInsensitive(std::string_view(cell_html).substr(cell_html.size() - 4u), "<br>")) {
+            cell_html.erase(cell_html.size() - 4u);
+            continue;
+        }
+        if (!cell_html.empty() && (cell_html.back() == ';' || cell_html.back() == ',')) {
+            cell_html.pop_back();
+            continue;
+        }
+        if (cell_html == before) {
+            break;
+        }
+    }
+}
+
 struct TocEntry {
     int level = 2;
     std::string id;
@@ -820,8 +1303,11 @@ void renderInfoboxTemplate(
         std::string cell_html;
         std::string cell_plain;
         renderInlineWikitext(val, ctx, cell_html, cell_plain, recursion_depth + 1);
+        cleanRenderedArtifacts(cell_html, true);
+        trimInfoboxCellEdges(cell_html);
+        cleanRenderedArtifacts(cell_plain, false);
         const std::string_view cell_plain_trimmed = trimAscii(cell_plain);
-        if (cell_html.empty() || cell_plain_trimmed.empty()) {
+        if (cell_html.empty() || isEffectivelyEmptyHtmlCell(cell_html) || cell_plain_trimmed.empty()) {
             continue;
         }
         const std::string label = formatInfoboxLabel(key);
@@ -846,9 +1332,13 @@ void renderInfoboxTemplate(
         std::string hdr_html;
         std::string hdr_plain;
         renderInlineWikitext(title_val, ctx, hdr_html, hdr_plain, recursion_depth + 1);
-        out_html.append("<tr class=\"infobox-header\"><th colspan=\"2\">");
-        out_html.append(hdr_html);
-        out_html.append("</th></tr>");
+        cleanRenderedArtifacts(hdr_html, true);
+        trimInfoboxCellEdges(hdr_html);
+        if (!hdr_html.empty() && !isEffectivelyEmptyHtmlCell(hdr_html)) {
+            out_html.append("<tr class=\"infobox-header\"><th colspan=\"2\">");
+            out_html.append(hdr_html);
+            out_html.append("</th></tr>");
+        }
     }
     out_html.append(rows_html);
     out_html.append("</table>");
@@ -1478,9 +1968,15 @@ void renderWikiTable(
     for (const TableRow& r : rows) {
         ctx.html.append("<tr>");
         for (const auto& [is_th, cell_txt] : r.cells) {
+            std::string cell_html;
+            std::string cell_plain;
+            renderInlineWikitext(cell_txt, ctx, cell_html, cell_plain);
+            cleanRenderedArtifacts(cell_html, true);
+            cleanRenderedArtifacts(cell_plain, false);
             ctx.html.append(is_th ? "<th>" : "<td>");
-            renderInlineWikitext(cell_txt, ctx, ctx.html, ctx.plain);
+            ctx.html.append(cell_html);
             ctx.html.append(is_th ? "</th>" : "</td>");
+            appendPlainTextWord(ctx.plain, trimAscii(cell_plain));
             appendPlainTextWord(ctx.plain, " ");
         }
         ctx.html.append("</tr>");
@@ -1638,6 +2134,8 @@ ConvertedArticle convertSimpleWikiArticle(
 
     auto closeParagraph = [&]() {
         if (in_paragraph) {
+            cleanRenderedArtifacts(para_html, true);
+            cleanRenderedArtifacts(para_plain, false);
             const std::string_view p_trimmed = trimAscii(para_html);
             if (!p_trimmed.empty()) {
                 ctx.html.append("<p>");
@@ -1696,6 +2194,7 @@ ConvertedArticle convertSimpleWikiArticle(
                 .stop_links = true,
             };
             renderInlineWikitext(hdr.content, probe_ctx, h_html, h_plain);
+            cleanRenderedArtifacts(h_plain, false);
             const std::string_view clean_title = trimAscii(h_plain);
 
             if (isFooterHeadingTitle(clean_title)) {
@@ -1708,18 +2207,22 @@ ConvertedArticle convertSimpleWikiArticle(
                 std::string real_h_html;
                 std::string real_h_plain;
                 renderInlineWikitext(hdr.content, ctx, real_h_html, real_h_plain);
+                cleanRenderedArtifacts(real_h_html, true);
+                cleanRenderedArtifacts(real_h_plain, false);
 
-                ctx.html.append(std::format("<h{} id=\"{}\">", hdr.level, anchor));
-                ctx.html.append(real_h_html);
-                ctx.html.append(std::format("</h{}>", hdr.level));
+                if (!trimAscii(real_h_html).empty()) {
+                    ctx.html.append(std::format("<h{} id=\"{}\">", hdr.level, anchor));
+                    ctx.html.append(real_h_html);
+                    ctx.html.append(std::format("</h{}>", hdr.level));
 
-                ctx.toc.push_back(TocEntry{
-                    .level = hdr.level,
-                    .id = anchor,
-                    .title = std::string(trimAscii(real_h_plain)),
-                });
-                appendPlainTextWord(ctx.plain, trimAscii(real_h_plain));
-                ensurePlainNewline(ctx.plain);
+                    ctx.toc.push_back(TocEntry{
+                        .level = hdr.level,
+                        .id = anchor,
+                        .title = std::string(trimAscii(real_h_plain)),
+                    });
+                    appendPlainTextWord(ctx.plain, trimAscii(real_h_plain));
+                    ensurePlainNewline(ctx.plain);
+                }
             }
             ++line_idx;
             continue;
@@ -1799,27 +2302,36 @@ ConvertedArticle convertSimpleWikiArticle(
                 ++depth;
             }
             const char desired = (trimmed[depth - 1u] == '#') ? 'o' : 'u';
-
-            while (list_stack.size() > depth) {
-                const char kind = list_stack.back();
-                list_stack.pop_back();
-                ctx.html.append(kind == 'o' ? "</ol>" : "</ul>");
-            }
-            if (list_stack.size() == depth && !list_stack.empty() && list_stack.back() != desired) {
-                const char prev = list_stack.back();
-                list_stack.pop_back();
-                ctx.html.append(prev == 'o' ? "</ol>" : "</ul>");
-            }
-            while (list_stack.size() < depth) {
-                list_stack.push_back(desired);
-                ctx.html.append(desired == 'o' ? "<ol>" : "<ul>");
-            }
-
             const std::string_view item_text = trimAscii(trimmed.substr(depth));
-            ctx.html.append("<li>");
-            renderInlineWikitext(item_text, ctx, ctx.html, ctx.plain);
-            ctx.html.append("</li>");
-            ensurePlainNewline(ctx.plain);
+
+            std::string li_html;
+            std::string li_plain;
+            renderInlineWikitext(item_text, ctx, li_html, li_plain);
+            cleanRenderedArtifacts(li_html, true);
+            cleanRenderedArtifacts(li_plain, false);
+
+            if (!trimAscii(li_html).empty()) {
+                while (list_stack.size() > depth) {
+                    const char kind = list_stack.back();
+                    list_stack.pop_back();
+                    ctx.html.append(kind == 'o' ? "</ol>" : "</ul>");
+                }
+                if (list_stack.size() == depth && !list_stack.empty() && list_stack.back() != desired) {
+                    const char prev = list_stack.back();
+                    list_stack.pop_back();
+                    ctx.html.append(prev == 'o' ? "</ol>" : "</ul>");
+                }
+                while (list_stack.size() < depth) {
+                    list_stack.push_back(desired);
+                    ctx.html.append(desired == 'o' ? "<ol>" : "<ul>");
+                }
+
+                ctx.html.append("<li>");
+                ctx.html.append(li_html);
+                ctx.html.append("</li>");
+                appendPlainTextWord(ctx.plain, trimAscii(li_plain));
+                ensurePlainNewline(ctx.plain);
+            }
             ++line_idx;
             continue;
         }
@@ -1833,10 +2345,18 @@ ConvertedArticle convertSimpleWikiArticle(
             while (!content.empty() && (content.front() == ':' || content.front() == ' ')) {
                 content.remove_prefix(1u);
             }
-            ctx.html.append(is_term ? "<p><b>" : "<blockquote>");
-            renderInlineWikitext(content, ctx, ctx.html, ctx.plain);
-            ctx.html.append(is_term ? "</b></p>" : "</blockquote>");
-            ensurePlainNewline(ctx.plain);
+            std::string def_html;
+            std::string def_plain;
+            renderInlineWikitext(content, ctx, def_html, def_plain);
+            cleanRenderedArtifacts(def_html, true);
+            cleanRenderedArtifacts(def_plain, false);
+            if (!trimAscii(def_html).empty()) {
+                ctx.html.append(is_term ? "<p><b>" : "<blockquote>");
+                ctx.html.append(def_html);
+                ctx.html.append(is_term ? "</b></p>" : "</blockquote>");
+                appendPlainTextWord(ctx.plain, trimAscii(def_plain));
+                ensurePlainNewline(ctx.plain);
+            }
             ++line_idx;
             continue;
         }

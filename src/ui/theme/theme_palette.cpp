@@ -253,6 +253,68 @@ QPushButton[accent="true"]:hover {
     border: 1px solid {{accent_hover}};
 }
 
+QToolButton {
+    background-color: transparent;
+    color: {{text_primary}};
+    border: 1px solid transparent;
+    border-radius: 5px;
+    padding: 4px 6px;
+}
+
+QToolButton:hover {
+    background-color: {{hover_bg}};
+    border: 1px solid {{border}};
+}
+
+QToolButton:pressed {
+    background-color: {{selection_bg}};
+    border: 1px solid {{accent}};
+}
+
+QToolButton:checked {
+    background-color: {{selection_bg}};
+    color: {{text_primary}};
+    border: 1px solid {{accent}};
+}
+
+QToolButton:disabled {
+    background-color: transparent;
+    color: {{text_muted}};
+    border: 1px solid transparent;
+}
+
+QToolButton[accordion="true"] {
+    background-color: transparent;
+    color: {{text_secondary}};
+    border: none;
+    border-radius: 4px;
+    padding: 5px 4px;
+    font-weight: 600;
+    text-align: left;
+}
+
+QToolButton[accordion="true"]:hover {
+    background-color: {{hover_bg}};
+    color: {{text_primary}};
+    border: none;
+}
+
+QToolButton[accordion="true"]:checked {
+    background-color: transparent;
+    color: {{text_primary}};
+    border: none;
+}
+
+QScrollArea {
+    background-color: transparent;
+    border: none;
+}
+
+QScrollArea > QWidget,
+QScrollArea > QWidget > QWidget {
+    background-color: transparent;
+}
+
 QComboBox {
     background-color: {{input_bg}};
     color: {{text_primary}};
@@ -500,11 +562,11 @@ QToolTip {
 constexpr std::string_view kReaderCssTemplate = R"css(
 body {
     font-family: "{{prose_font}}", "Segoe UI", sans-serif;
-    font-size: 15px;
-    line-height: 1.62;
+    font-size: {{body_font_px}};
+    line-height: 1.58;
     color: {{text_primary}};
     background-color: {{window_bg}};
-    margin: 18px 24px;
+    margin: 14px 18px;
 }
 
 h1, h2, h3, h4 {
@@ -516,20 +578,20 @@ h1, h2, h3, h4 {
 }
 
 h1 {
-    font-size: 1.75em;
+    font-size: 1.55em;
     border-bottom: 1px solid {{border}};
     padding-bottom: 0.25em;
     margin-top: 0.2em;
 }
 
 h2 {
-    font-size: 1.35em;
+    font-size: 1.28em;
     border-bottom: 1px solid {{border}};
     padding-bottom: 0.2em;
 }
 
 h3 {
-    font-size: 1.15em;
+    font-size: 1.12em;
 }
 
 h4 {
@@ -554,31 +616,32 @@ a:hover {
 
 a.redlink,
 .redlink {
-    color: {{reader_redlink}};
+    color: {{text_muted}};
 }
 
 table.infobox {
     background-color: {{reader_infobox_bg}};
     border: 1px solid {{border}};
     border-collapse: collapse;
-    margin: 6px 0px 14px 18px;
-    padding: 6px;
-    font-size: 13px;
-    width: 270px;
+    margin: 0px 0px 14px 0px;
+    padding: 0px;
+    font-size: {{infobox_font_px}};
+    width: 100%;
 }
 
 table.infobox th,
 table.infobox td {
     border: 1px solid {{border}};
-    padding: 5px 8px;
+    padding: 4px 8px;
     vertical-align: top;
     text-align: left;
 }
 
 table.infobox th {
     background-color: {{elevated_bg}};
-    color: {{text_primary}};
+    color: {{text_secondary}};
     font-weight: 600;
+    width: 34%;
 }
 
 table.wikitable {
@@ -586,7 +649,7 @@ table.wikitable {
     border: 1px solid {{border}};
     border-collapse: collapse;
     margin: 12px 0px;
-    font-size: 13.5px;
+    font-size: {{wikitable_font_px}};
 }
 
 table.wikitable th,
@@ -778,129 +841,385 @@ ThemePalette ThemePalette::crispDaylight() {
     return p;
 }
 
-ThemePalette ThemePalette::coolArctic() {
+ThemePalette ThemePalette::midnightSlate() {
     ThemePalette p;
-    p.name = QStringLiteral("Cool Arctic");
-    p.is_dark = false;
+    p.name = QStringLiteral("Midnight Slate");
+    p.is_dark = true;
 
-    p.window_bg = QColor("#ECEFF4");
-    p.panel_bg = QColor("#E5E9F0");
-    p.elevated_bg = QColor("#F4F6FA");
-    p.input_bg = QColor("#F8FAFC");
-    p.hover_bg = QColor("#D8DEE9");
-    p.border = QColor("#CBD2DF");
-    p.border_strong = QColor("#AEB8C8");
+    p.window_bg = QColor("#1A1B26");
+    p.panel_bg = QColor("#16161E");
+    p.elevated_bg = QColor("#24283B");
+    p.input_bg = QColor("#16161E");
+    p.hover_bg = QColor("#292E42");
+    p.border = QColor("#292E42");
+    p.border_strong = QColor("#3B4261");
 
-    p.text_primary = QColor("#2E3440");
-    p.text_secondary = QColor("#4C566A");
-    p.text_muted = QColor("#616E88");
+    p.text_primary = QColor("#C0CAF5");
+    p.text_secondary = QColor("#7982A9");
+    p.text_muted = QColor("#565F89");
 
-    p.accent = QColor("#5E81AC");
-    p.accent_hover = QColor("#4C6E96");
-    p.selection_bg = QColor("#D5E0EE");
-    p.badge_bg = QColor("#DCE2EC");
-    p.reader_infobox_bg = QColor("#E5E9F0");
-    p.reader_code_bg = QColor("#DFE5EE");
-    p.reader_redlink = QColor("#BF616A");
+    p.accent = QColor("#7AA2F7");
+    p.accent_hover = QColor("#89B4FA");
+    p.selection_bg = QColor("#283457");
+    p.badge_bg = QColor("#24283B");
+    p.reader_infobox_bg = QColor("#16161E");
+    p.reader_code_bg = QColor("#1F2335");
+    p.reader_redlink = QColor("#F7768E");
 
-    p.canvas_bg = QColor("#F3F5F9");
-    p.node_default = QColor("#6A768C");
-    p.node_selected = QColor("#2E3440");
-    p.node_hover = QColor("#5E81AC");
-    p.edge_outgoing = QColor("#5E81AC");
-    p.edge_incoming = QColor("#4F8A6E");
-    p.edge_mutual = QColor("#B8860B");
-    p.edge_path = QColor("#BF616A");
-    p.edge_race = QColor("#0D7680");
+    p.canvas_bg = QColor("#11121A");
+    p.node_default = QColor("#7982A9");
+    p.node_selected = QColor("#ECEFF4");
+    p.node_hover = QColor("#7DCFFF");
+    p.edge_outgoing = QColor("#7AA2F7");
+    p.edge_incoming = QColor("#73DACA");
+    p.edge_mutual = QColor("#E0AF68");
+    p.edge_path = QColor("#F7768E");
+    p.edge_race = QColor("#2AC3DE");
 
     p.category_colors = {{
-        QColor("#6C7689"),  // Uncategorized
-        QColor("#4F8A6E"),  // Geography & Places
-        QColor("#5E81AC"),  // People & Biography
-        QColor("#0D7680"),  // Science & Nature
-        QColor("#B8860B"),  // History
-        QColor("#8F6A9A"),  // Arts & Literature
-        QColor("#AD5C7C"),  // Music
-        QColor("#B56845"),  // Sports & Games
-        QColor("#BF616A"),  // Society & Politics
-        QColor("#43668E"),  // Technology & Computing
-        QColor("#3F7659"),  // Mathematics & Logic
-        QColor("#9E7324"),  // Philosophy & Religion
-        QColor("#6C6E9E"),  // Culture & Everyday Life
+        QColor("#565F89"),  // Uncategorized
+        QColor("#9ECE6A"),  // Geography & Places
+        QColor("#7AA2F7"),  // People & Biography
+        QColor("#73DACA"),  // Science & Nature
+        QColor("#E0AF68"),  // History
+        QColor("#BB9AF7"),  // Arts & Literature
+        QColor("#F7768E"),  // Music
+        QColor("#FF9E64"),  // Sports & Games
+        QColor("#DB4B4B"),  // Society & Politics
+        QColor("#7DCFFF"),  // Technology & Computing
+        QColor("#2AC3DE"),  // Mathematics & Logic
+        QColor("#FFC777"),  // Philosophy & Religion
+        QColor("#9D7CD8"),  // Culture & Everyday Life
     }};
 
     p.structural_colors = {{
-        QColor("#5E81AC"),  // Normal
-        QColor("#B8860B"),  // Orphan
-        QColor("#BF616A"),  // DeadEnd
-        QColor("#6C7689"),  // DeadEndOrphan
-        QColor("#8F6A9A"),  // OrphanGroup
-        QColor("#B56845"),  // DisguisedDeadEnd
-        QColor("#78588A"),  // DisguisedDeadEndOrphan
+        QColor("#7AA2F7"),  // Normal
+        QColor("#E0AF68"),  // Orphan
+        QColor("#F7768E"),  // DeadEnd
+        QColor("#565F89"),  // DeadEndOrphan
+        QColor("#BB9AF7"),  // OrphanGroup
+        QColor("#FF9E64"),  // DisguisedDeadEnd
+        QColor("#9D7CD8"),  // DisguisedDeadEndOrphan
     }};
 
     return p;
 }
 
-ThemePalette ThemePalette::warmAlabaster() {
+ThemePalette ThemePalette::nordPolar() {
     ThemePalette p;
-    p.name = QStringLiteral("Warm Alabaster");
-    p.is_dark = false;
+    p.name = QStringLiteral("Nord Polar");
+    p.is_dark = true;
 
-    p.window_bg = QColor("#FAF4ED");
-    p.panel_bg = QColor("#FFFDF9");
-    p.elevated_bg = QColor("#FFFBF5");
-    p.input_bg = QColor("#FFFFFF");
-    p.hover_bg = QColor("#F0E8DF");
-    p.border = QColor("#DFD5CA");
-    p.border_strong = QColor("#C7BBB0");
+    p.window_bg = QColor("#2E3440");
+    p.panel_bg = QColor("#242933");
+    p.elevated_bg = QColor("#3B4252");
+    p.input_bg = QColor("#242933");
+    p.hover_bg = QColor("#3B4252");
+    p.border = QColor("#434C5E");
+    p.border_strong = QColor("#4C566A");
 
-    p.text_primary = QColor("#575279");
-    p.text_secondary = QColor("#797593");
-    p.text_muted = QColor("#908CA8");
+    p.text_primary = QColor("#ECEFF4");
+    p.text_secondary = QColor("#D8DEE9");
+    p.text_muted = QColor("#7B88A1");
 
-    p.accent = QColor("#286983");
-    p.accent_hover = QColor("#1D5267");
-    p.selection_bg = QColor("#E5ECEF");
-    p.badge_bg = QColor("#EFE7DE");
-    p.reader_infobox_bg = QColor("#F6EFE7");
-    p.reader_code_bg = QColor("#EFE8DF");
-    p.reader_redlink = QColor("#B4637A");
+    p.accent = QColor("#88C0D0");
+    p.accent_hover = QColor("#8FBCBB");
+    p.selection_bg = QColor("#3B4D63");
+    p.badge_bg = QColor("#3B4252");
+    p.reader_infobox_bg = QColor("#242933");
+    p.reader_code_bg = QColor("#292E39");
+    p.reader_redlink = QColor("#BF616A");
 
-    p.canvas_bg = QColor("#F4EDE8");
-    p.node_default = QColor("#7E7996");
-    p.node_selected = QColor("#413D5C");
-    p.node_hover = QColor("#286983");
-    p.edge_outgoing = QColor("#286983");
-    p.edge_incoming = QColor("#56949F");
-    p.edge_mutual = QColor("#EA9D34");
-    p.edge_path = QColor("#B4637A");
-    p.edge_race = QColor("#907AA9");
+    p.canvas_bg = QColor("#1E222A");
+    p.node_default = QColor("#8895AA");
+    p.node_selected = QColor("#ECEFF4");
+    p.node_hover = QColor("#8FBCBB");
+    p.edge_outgoing = QColor("#88C0D0");
+    p.edge_incoming = QColor("#A3BE8C");
+    p.edge_mutual = QColor("#EBCB8B");
+    p.edge_path = QColor("#BF616A");
+    p.edge_race = QColor("#81A1C1");
 
     p.category_colors = {{
-        QColor("#847F9B"),  // Uncategorized
-        QColor("#4B858F"),  // Geography & Places
-        QColor("#286983"),  // People & Biography
-        QColor("#3D7A6E"),  // Science & Nature
-        QColor("#C67F1E"),  // History
-        QColor("#907AA9"),  // Arts & Literature
-        QColor("#B4637A"),  // Music
-        QColor("#C46A4D"),  // Sports & Games
-        QColor("#A94862"),  // Society & Politics
-        QColor("#345F80"),  // Technology & Computing
-        QColor("#3F7054"),  // Mathematics & Logic
-        QColor("#AA6F2A"),  // Philosophy & Religion
-        QColor("#7B6698"),  // Culture & Everyday Life
+        QColor("#6C7A94"),  // Uncategorized
+        QColor("#A3BE8C"),  // Geography & Places
+        QColor("#88C0D0"),  // People & Biography
+        QColor("#8FBCBB"),  // Science & Nature
+        QColor("#EBCB8B"),  // History
+        QColor("#B48EAD"),  // Arts & Literature
+        QColor("#D0879F"),  // Music
+        QColor("#D08770"),  // Sports & Games
+        QColor("#BF616A"),  // Society & Politics
+        QColor("#81A1C1"),  // Technology & Computing
+        QColor("#7CA998"),  // Mathematics & Logic
+        QColor("#DFB87A"),  // Philosophy & Religion
+        QColor("#9E8FB2"),  // Culture & Everyday Life
     }};
 
     p.structural_colors = {{
-        QColor("#286983"),  // Normal
-        QColor("#C67F1E"),  // Orphan
-        QColor("#B4637A"),  // DeadEnd
-        QColor("#847F9B"),  // DeadEndOrphan
-        QColor("#907AA9"),  // OrphanGroup
-        QColor("#C46A4D"),  // DisguisedDeadEnd
-        QColor("#785E8F"),  // DisguisedDeadEndOrphan
+        QColor("#88C0D0"),  // Normal
+        QColor("#EBCB8B"),  // Orphan
+        QColor("#BF616A"),  // DeadEnd
+        QColor("#6C7A94"),  // DeadEndOrphan
+        QColor("#B48EAD"),  // OrphanGroup
+        QColor("#D08770"),  // DisguisedDeadEnd
+        QColor("#81A1C1"),  // DisguisedDeadEndOrphan
+    }};
+
+    return p;
+}
+
+ThemePalette ThemePalette::gruvboxEspresso() {
+    ThemePalette p;
+    p.name = QStringLiteral("Gruvbox Espresso");
+    p.is_dark = true;
+
+    p.window_bg = QColor("#1D2021");
+    p.panel_bg = QColor("#282828");
+    p.elevated_bg = QColor("#32302F");
+    p.input_bg = QColor("#1D2021");
+    p.hover_bg = QColor("#3C3836");
+    p.border = QColor("#3C3836");
+    p.border_strong = QColor("#504945");
+
+    p.text_primary = QColor("#EBDBB2");
+    p.text_secondary = QColor("#BDAE93");
+    p.text_muted = QColor("#928374");
+
+    p.accent = QColor("#83A598");
+    p.accent_hover = QColor("#8EC07C");
+    p.selection_bg = QColor("#3C4C47");
+    p.badge_bg = QColor("#32302F");
+    p.reader_infobox_bg = QColor("#282828");
+    p.reader_code_bg = QColor("#242424");
+    p.reader_redlink = QColor("#FB4934");
+
+    p.canvas_bg = QColor("#141617");
+    p.node_default = QColor("#928374");
+    p.node_selected = QColor("#FBF1C7");
+    p.node_hover = QColor("#8EC07C");
+    p.edge_outgoing = QColor("#83A598");
+    p.edge_incoming = QColor("#B8BB26");
+    p.edge_mutual = QColor("#FABD2F");
+    p.edge_path = QColor("#FB4934");
+    p.edge_race = QColor("#8EC07C");
+
+    p.category_colors = {{
+        QColor("#928374"),  // Uncategorized
+        QColor("#B8BB26"),  // Geography & Places
+        QColor("#83A598"),  // People & Biography
+        QColor("#8EC07C"),  // Science & Nature
+        QColor("#FABD2F"),  // History
+        QColor("#D3869B"),  // Arts & Literature
+        QColor("#E394B1"),  // Music
+        QColor("#FE8019"),  // Sports & Games
+        QColor("#FB4934"),  // Society & Politics
+        QColor("#7FA2AC"),  // Technology & Computing
+        QColor("#98971A"),  // Mathematics & Logic
+        QColor("#D79921"),  // Philosophy & Religion
+        QColor("#B16286"),  // Culture & Everyday Life
+    }};
+
+    p.structural_colors = {{
+        QColor("#83A598"),  // Normal
+        QColor("#FABD2F"),  // Orphan
+        QColor("#FB4934"),  // DeadEnd
+        QColor("#928374"),  // DeadEndOrphan
+        QColor("#D3869B"),  // OrphanGroup
+        QColor("#FE8019"),  // DisguisedDeadEnd
+        QColor("#B16286"),  // DisguisedDeadEndOrphan
+    }};
+
+    return p;
+}
+
+ThemePalette ThemePalette::monokaiCarbon() {
+    ThemePalette p;
+    p.name = QStringLiteral("Monokai Carbon");
+    p.is_dark = true;
+
+    p.window_bg = QColor("#1E1F1C");
+    p.panel_bg = QColor("#272822");
+    p.elevated_bg = QColor("#33342C");
+    p.input_bg = QColor("#1E1F1C");
+    p.hover_bg = QColor("#3E3D32");
+    p.border = QColor("#3E3D32");
+    p.border_strong = QColor("#575648");
+
+    p.text_primary = QColor("#F8F8F2");
+    p.text_secondary = QColor("#A6A596");
+    p.text_muted = QColor("#75715E");
+
+    p.accent = QColor("#66D9EF");
+    p.accent_hover = QColor("#82E3F5");
+    p.selection_bg = QColor("#2B4852");
+    p.badge_bg = QColor("#33342C");
+    p.reader_infobox_bg = QColor("#272822");
+    p.reader_code_bg = QColor("#22231E");
+    p.reader_redlink = QColor("#F92672");
+
+    p.canvas_bg = QColor("#161714");
+    p.node_default = QColor("#8A8879");
+    p.node_selected = QColor("#F8F8F2");
+    p.node_hover = QColor("#66D9EF");
+    p.edge_outgoing = QColor("#66D9EF");
+    p.edge_incoming = QColor("#A6E22E");
+    p.edge_mutual = QColor("#E6DB74");
+    p.edge_path = QColor("#F92672");
+    p.edge_race = QColor("#AE81FF");
+
+    p.category_colors = {{
+        QColor("#75715E"),  // Uncategorized
+        QColor("#A6E22E"),  // Geography & Places
+        QColor("#66D9EF"),  // People & Biography
+        QColor("#5AD4B4"),  // Science & Nature
+        QColor("#E6DB74"),  // History
+        QColor("#AE81FF"),  // Arts & Literature
+        QColor("#F92672"),  // Music
+        QColor("#FD971F"),  // Sports & Games
+        QColor("#FF6188"),  // Society & Politics
+        QColor("#78DCE8"),  // Technology & Computing
+        QColor("#A9DC76"),  // Mathematics & Logic
+        QColor("#FFD866"),  // Philosophy & Religion
+        QColor("#AB9DF2"),  // Culture & Everyday Life
+    }};
+
+    p.structural_colors = {{
+        QColor("#66D9EF"),  // Normal
+        QColor("#E6DB74"),  // Orphan
+        QColor("#F92672"),  // DeadEnd
+        QColor("#75715E"),  // DeadEndOrphan
+        QColor("#AE81FF"),  // OrphanGroup
+        QColor("#FD971F"),  // DisguisedDeadEnd
+        QColor("#AB9DF2"),  // DisguisedDeadEndOrphan
+    }};
+
+    return p;
+}
+
+ThemePalette ThemePalette::solarizedPaper() {
+    ThemePalette p;
+    p.name = QStringLiteral("Solarized Paper");
+    p.is_dark = false;
+
+    p.window_bg = QColor("#FDF6E3");
+    p.panel_bg = QColor("#EEE8D5");
+    p.elevated_bg = QColor("#F5EFDC");
+    p.input_bg = QColor("#FDF6E3");
+    p.hover_bg = QColor("#E5DEC9");
+    p.border = QColor("#D3CBB8");
+    p.border_strong = QColor("#B5AE99");
+
+    p.text_primary = QColor("#073642");
+    p.text_secondary = QColor("#586E75");
+    p.text_muted = QColor("#657B83");
+
+    p.accent = QColor("#268BD2");
+    p.accent_hover = QColor("#1D70AB");
+    p.selection_bg = QColor("#D4E4ED");
+    p.badge_bg = QColor("#E6DFCB");
+    p.reader_infobox_bg = QColor("#EEE8D5");
+    p.reader_code_bg = QColor("#EAE3CF");
+    p.reader_redlink = QColor("#DC322F");
+
+    p.canvas_bg = QColor("#F7F0DC");
+    p.node_default = QColor("#657B83");
+    p.node_selected = QColor("#002B36");
+    p.node_hover = QColor("#268BD2");
+    p.edge_outgoing = QColor("#268BD2");
+    p.edge_incoming = QColor("#859900");
+    p.edge_mutual = QColor("#B58900");
+    p.edge_path = QColor("#DC322F");
+    p.edge_race = QColor("#2AA198");
+
+    p.category_colors = {{
+        QColor("#839496"),  // Uncategorized
+        QColor("#859900"),  // Geography & Places
+        QColor("#268BD2"),  // People & Biography
+        QColor("#2AA198"),  // Science & Nature
+        QColor("#B58900"),  // History
+        QColor("#6C71C4"),  // Arts & Literature
+        QColor("#D33682"),  // Music
+        QColor("#CB4B16"),  // Sports & Games
+        QColor("#DC322F"),  // Society & Politics
+        QColor("#1D70AB"),  // Technology & Computing
+        QColor("#5E7A00"),  // Mathematics & Logic
+        QColor("#996E00"),  // Philosophy & Religion
+        QColor("#8F51A8"),  // Culture & Everyday Life
+    }};
+
+    p.structural_colors = {{
+        QColor("#268BD2"),  // Normal
+        QColor("#B58900"),  // Orphan
+        QColor("#DC322F"),  // DeadEnd
+        QColor("#839496"),  // DeadEndOrphan
+        QColor("#6C71C4"),  // OrphanGroup
+        QColor("#CB4B16"),  // DisguisedDeadEnd
+        QColor("#D33682"),  // DisguisedDeadEndOrphan
+    }};
+
+    return p;
+}
+
+ThemePalette ThemePalette::arcticMist() {
+    ThemePalette p;
+    p.name = QStringLiteral("Arctic Mist");
+    p.is_dark = false;
+
+    p.window_bg = QColor("#F0F4F8");
+    p.panel_bg = QColor("#E6EDF5");
+    p.elevated_bg = QColor("#FFFFFF");
+    p.input_bg = QColor("#FFFFFF");
+    p.hover_bg = QColor("#DCE5F0");
+    p.border = QColor("#CBD5E1");
+    p.border_strong = QColor("#94A3B8");
+
+    p.text_primary = QColor("#1A202C");
+    p.text_secondary = QColor("#4A5568");
+    p.text_muted = QColor("#64748B");
+
+    p.accent = QColor("#2B6CB0");
+    p.accent_hover = QColor("#2C5282");
+    p.selection_bg = QColor("#D5E4F7");
+    p.badge_bg = QColor("#E2E8F0");
+    p.reader_infobox_bg = QColor("#E6EDF5");
+    p.reader_code_bg = QColor("#E2E8F0");
+    p.reader_redlink = QColor("#C53030");
+
+    p.canvas_bg = QColor("#F7FAFD");
+    p.node_default = QColor("#64748B");
+    p.node_selected = QColor("#1A202C");
+    p.node_hover = QColor("#2B6CB0");
+    p.edge_outgoing = QColor("#2B6CB0");
+    p.edge_incoming = QColor("#2F855A");
+    p.edge_mutual = QColor("#B7791F");
+    p.edge_path = QColor("#C53030");
+    p.edge_race = QColor("#2C7A7B");
+
+    p.category_colors = {{
+        QColor("#64748B"),  // Uncategorized
+        QColor("#2F855A"),  // Geography & Places
+        QColor("#2B6CB0"),  // People & Biography
+        QColor("#2C7A7B"),  // Science & Nature
+        QColor("#B7791F"),  // History
+        QColor("#6B46C1"),  // Arts & Literature
+        QColor("#B83280"),  // Music
+        QColor("#C05621"),  // Sports & Games
+        QColor("#C53030"),  // Society & Politics
+        QColor("#2C5282"),  // Technology & Computing
+        QColor("#276749"),  // Mathematics & Logic
+        QColor("#975A16"),  // Philosophy & Religion
+        QColor("#553C9A"),  // Culture & Everyday Life
+    }};
+
+    p.structural_colors = {{
+        QColor("#2B6CB0"),  // Normal
+        QColor("#B7791F"),  // Orphan
+        QColor("#C53030"),  // DeadEnd
+        QColor("#64748B"),  // DeadEndOrphan
+        QColor("#6B46C1"),  // OrphanGroup
+        QColor("#C05621"),  // DisguisedDeadEnd
+        QColor("#B83280"),  // DisguisedDeadEndOrphan
     }};
 
     return p;
@@ -912,16 +1231,33 @@ ThemePalette ThemePalette::fromBuiltIn(BuiltInTheme id) {
             return obsidianDark();
         case BuiltInTheme::CrispDaylight:
             return crispDaylight();
-        case BuiltInTheme::CoolArctic:
-            return coolArctic();
-        case BuiltInTheme::WarmAlabaster:
-            return warmAlabaster();
+        case BuiltInTheme::MidnightSlate:
+            return midnightSlate();
+        case BuiltInTheme::NordPolar:
+            return nordPolar();
+        case BuiltInTheme::GruvboxEspresso:
+            return gruvboxEspresso();
+        case BuiltInTheme::MonokaiCarbon:
+            return monokaiCarbon();
+        case BuiltInTheme::SolarizedPaper:
+            return solarizedPaper();
+        case BuiltInTheme::ArcticMist:
+            return arcticMist();
     }
     return obsidianDark();
 }
 
-std::array<ThemePalette, 4> ThemePalette::builtInThemes() {
-    return {obsidianDark(), crispDaylight(), coolArctic(), warmAlabaster()};
+std::array<ThemePalette, 8> ThemePalette::builtInThemes() {
+    return {
+        obsidianDark(),
+        crispDaylight(),
+        midnightSlate(),
+        nordPolar(),
+        gruvboxEspresso(),
+        monokaiCarbon(),
+        solarizedPaper(),
+        arcticMist(),
+    };
 }
 
 std::string ThemePalette::toJsonString() const {
@@ -1062,21 +1398,28 @@ QString ThemePalette::buildApplicationQss(const QString& ui_font_family,
 }
 
 QString ThemePalette::buildReaderCss(const QString& prose_font_family,
-                                     const QString& mono_font_family) const {
-    const std::array<TemplateToken, 13> tokens = {{
+                                     const QString& mono_font_family,
+                                     int zoom_percent) const {
+    const int clamped_zoom = std::clamp(zoom_percent, 70, 180);
+    const double scale = static_cast<double>(clamped_zoom) / 100.0;
+
+    const std::array<TemplateToken, 16> tokens = {{
         {"prose_font", sanitizeCssFontFamily(prose_font_family)},
         {"mono_font", sanitizeCssFontFamily(mono_font_family)},
+        {"body_font_px", std::format("{:.1f}px", 13.5 * scale)},
+        {"infobox_font_px", std::format("{:.1f}px", 12.0 * scale)},
+        {"wikitable_font_px", std::format("{:.1f}px", 12.5 * scale)},
         {"window_bg", formatHexColor(window_bg)},
         {"panel_bg", formatHexColor(panel_bg)},
         {"elevated_bg", formatHexColor(elevated_bg)},
         {"border", formatHexColor(border)},
         {"text_primary", formatHexColor(text_primary)},
         {"text_secondary", formatHexColor(text_secondary)},
+        {"text_muted", formatHexColor(text_muted)},
         {"accent", formatHexColor(accent)},
         {"accent_hover", formatHexColor(accent_hover)},
         {"reader_infobox_bg", formatHexColor(reader_infobox_bg)},
         {"reader_code_bg", formatHexColor(reader_code_bg)},
-        {"reader_redlink", formatHexColor(reader_redlink)},
     }};
 
     return expandTemplate(kReaderCssTemplate, tokens);

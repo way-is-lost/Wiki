@@ -17,8 +17,12 @@ namespace wiki::ui::theme {
 enum class BuiltInTheme : std::uint8_t {
     ObsidianDark = 0,
     CrispDaylight = 1,
-    CoolArctic = 2,
-    WarmAlabaster = 3,
+    MidnightSlate = 2,
+    NordPolar = 3,
+    GruvboxEspresso = 4,
+    MonokaiCarbon = 5,
+    SolarizedPaper = 6,
+    ArcticMist = 7,
 };
 
 struct alignas(16) GlThemeUniformBlock {
@@ -85,10 +89,14 @@ struct ThemePalette {
 
     [[nodiscard]] static ThemePalette obsidianDark();
     [[nodiscard]] static ThemePalette crispDaylight();
-    [[nodiscard]] static ThemePalette coolArctic();
-    [[nodiscard]] static ThemePalette warmAlabaster();
+    [[nodiscard]] static ThemePalette midnightSlate();
+    [[nodiscard]] static ThemePalette nordPolar();
+    [[nodiscard]] static ThemePalette gruvboxEspresso();
+    [[nodiscard]] static ThemePalette monokaiCarbon();
+    [[nodiscard]] static ThemePalette solarizedPaper();
+    [[nodiscard]] static ThemePalette arcticMist();
     [[nodiscard]] static ThemePalette fromBuiltIn(BuiltInTheme id);
-    [[nodiscard]] static std::array<ThemePalette, 4> builtInThemes();
+    [[nodiscard]] static std::array<ThemePalette, 8> builtInThemes();
 
     [[nodiscard]] std::string toJsonString() const;
     [[nodiscard]] static std::expected<ThemePalette, std::string> fromJsonString(
@@ -97,7 +105,9 @@ struct ThemePalette {
     [[nodiscard]] QString buildApplicationQss(
         const QString& ui_font_family, const QString& mono_font_family) const;
     [[nodiscard]] QString buildReaderCss(
-        const QString& prose_font_family, const QString& mono_font_family) const;
+        const QString& prose_font_family,
+        const QString& mono_font_family,
+        int zoom_percent = 100) const;
     [[nodiscard]] GlThemeUniformBlock packGlUniforms() const noexcept;
 };
 

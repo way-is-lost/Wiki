@@ -1,5 +1,6 @@
 #include "core/types.hpp"
 #include "ui/theme/font_loader.hpp"
+#include "ui/theme/icon_loader.hpp"
 #include "ui/theme/theme_palette.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -10,11 +11,15 @@
 #include <QCoreApplication>
 #include <QFontDatabase>
 #include <QGuiApplication>
+#include <QImage>
+#include <QPixmap>
+#include <QSize>
 
 #include <array>
 #include <cmath>
 #include <memory>
 #include <string>
+#include <string_view>
 
 namespace {
 
@@ -85,8 +90,11 @@ QGuiApplication& ensureOffscreenGuiApp() {
 }  // namespace
 
 TEST_CASE("Built-in themes match design tokens and polarity", "[theme]") {
-    const auto themes = wiki::ui::theme::ThemePalette::builtInThemes();
-    REQUIRE(themes.size() == 4);
+    using wiki::ui::theme::BuiltInTheme;
+    using wiki::ui::theme::ThemePalette;
+
+    const auto themes = ThemePalette::builtInThemes();
+    REQUIRE(themes.size() == 8);
 
     const auto& obsidian_dark = themes[0];
     CHECK(obsidian_dark.name == "Obsidian Dark");
@@ -94,6 +102,7 @@ TEST_CASE("Built-in themes match design tokens and polarity", "[theme]") {
     CHECK(obsidian_dark.window_bg == QColor("#0D1117"));
     CHECK(obsidian_dark.panel_bg == QColor("#161B22"));
     CHECK(obsidian_dark.canvas_bg == QColor("#090C10"));
+    CHECK(obsidian_dark.accent == QColor("#58A6FF"));
     CHECK(obsidian_dark.edge_outgoing == QColor("#58A6FF"));
     CHECK(obsidian_dark.edge_incoming == QColor("#3FB950"));
     CHECK(obsidian_dark.edge_mutual == QColor("#D29922"));
@@ -106,20 +115,109 @@ TEST_CASE("Built-in themes match design tokens and polarity", "[theme]") {
     CHECK(crisp_daylight.window_bg == QColor("#FFFFFF"));
     CHECK(crisp_daylight.panel_bg == QColor("#F6F8FA"));
     CHECK(crisp_daylight.canvas_bg == QColor("#F8F9FB"));
+    CHECK(crisp_daylight.accent == QColor("#0969DA"));
 
-    const auto& cool_arctic = themes[2];
-    CHECK(cool_arctic.name == "Cool Arctic");
-    CHECK_FALSE(cool_arctic.is_dark);
-    CHECK(cool_arctic.window_bg == QColor("#ECEFF4"));
-    CHECK(cool_arctic.panel_bg == QColor("#E5E9F0"));
-    CHECK(cool_arctic.canvas_bg == QColor("#F3F5F9"));
+    const auto& midnight_slate = themes[2];
+    CHECK(midnight_slate.name == "Midnight Slate");
+    CHECK(midnight_slate.is_dark);
+    CHECK(midnight_slate.window_bg == QColor("#1A1B26"));
+    CHECK(midnight_slate.panel_bg == QColor("#16161E"));
+    CHECK(midnight_slate.elevated_bg == QColor("#24283B"));
+    CHECK(midnight_slate.canvas_bg == QColor("#11121A"));
+    CHECK(midnight_slate.border == QColor("#292E42"));
+    CHECK(midnight_slate.text_primary == QColor("#C0CAF5"));
+    CHECK(midnight_slate.text_secondary == QColor("#7982A9"));
+    CHECK(midnight_slate.accent == QColor("#7AA2F7"));
+    CHECK(midnight_slate.edge_outgoing == QColor("#7AA2F7"));
+    CHECK(midnight_slate.edge_incoming == QColor("#73DACA"));
+    CHECK(midnight_slate.edge_mutual == QColor("#E0AF68"));
+    CHECK(midnight_slate.edge_path == QColor("#F7768E"));
+    CHECK(midnight_slate.edge_race == QColor("#2AC3DE"));
 
-    const auto& warm_alabaster = themes[3];
-    CHECK(warm_alabaster.name == "Warm Alabaster");
-    CHECK_FALSE(warm_alabaster.is_dark);
-    CHECK(warm_alabaster.window_bg == QColor("#FAF4ED"));
-    CHECK(warm_alabaster.panel_bg == QColor("#FFFDF9"));
-    CHECK(warm_alabaster.canvas_bg == QColor("#F4EDE8"));
+    const auto& nord_polar = themes[3];
+    CHECK(nord_polar.name == "Nord Polar");
+    CHECK(nord_polar.is_dark);
+    CHECK(nord_polar.window_bg == QColor("#2E3440"));
+    CHECK(nord_polar.panel_bg == QColor("#242933"));
+    CHECK(nord_polar.elevated_bg == QColor("#3B4252"));
+    CHECK(nord_polar.canvas_bg == QColor("#1E222A"));
+    CHECK(nord_polar.border == QColor("#434C5E"));
+    CHECK(nord_polar.text_primary == QColor("#ECEFF4"));
+    CHECK(nord_polar.text_secondary == QColor("#D8DEE9"));
+    CHECK(nord_polar.accent == QColor("#88C0D0"));
+    CHECK(nord_polar.edge_outgoing == QColor("#88C0D0"));
+    CHECK(nord_polar.edge_incoming == QColor("#A3BE8C"));
+    CHECK(nord_polar.edge_mutual == QColor("#EBCB8B"));
+    CHECK(nord_polar.edge_path == QColor("#BF616A"));
+    CHECK(nord_polar.edge_race == QColor("#81A1C1"));
+
+    const auto& gruvbox_espresso = themes[4];
+    CHECK(gruvbox_espresso.name == "Gruvbox Espresso");
+    CHECK(gruvbox_espresso.is_dark);
+    CHECK(gruvbox_espresso.window_bg == QColor("#1D2021"));
+    CHECK(gruvbox_espresso.panel_bg == QColor("#282828"));
+    CHECK(gruvbox_espresso.elevated_bg == QColor("#32302F"));
+    CHECK(gruvbox_espresso.canvas_bg == QColor("#141617"));
+    CHECK(gruvbox_espresso.border == QColor("#3C3836"));
+    CHECK(gruvbox_espresso.text_primary == QColor("#EBDBB2"));
+    CHECK(gruvbox_espresso.text_secondary == QColor("#BDAE93"));
+    CHECK(gruvbox_espresso.accent == QColor("#83A598"));
+    CHECK(gruvbox_espresso.edge_outgoing == QColor("#83A598"));
+    CHECK(gruvbox_espresso.edge_incoming == QColor("#B8BB26"));
+    CHECK(gruvbox_espresso.edge_mutual == QColor("#FABD2F"));
+    CHECK(gruvbox_espresso.edge_path == QColor("#FB4934"));
+    CHECK(gruvbox_espresso.edge_race == QColor("#8EC07C"));
+
+    const auto& monokai_carbon = themes[5];
+    CHECK(monokai_carbon.name == "Monokai Carbon");
+    CHECK(monokai_carbon.is_dark);
+    CHECK(monokai_carbon.window_bg == QColor("#1E1F1C"));
+    CHECK(monokai_carbon.panel_bg == QColor("#272822"));
+    CHECK(monokai_carbon.elevated_bg == QColor("#33342C"));
+    CHECK(monokai_carbon.canvas_bg == QColor("#161714"));
+    CHECK(monokai_carbon.border == QColor("#3E3D32"));
+    CHECK(monokai_carbon.text_primary == QColor("#F8F8F2"));
+    CHECK(monokai_carbon.text_secondary == QColor("#A6A596"));
+    CHECK(monokai_carbon.accent == QColor("#66D9EF"));
+    CHECK(monokai_carbon.edge_outgoing == QColor("#66D9EF"));
+    CHECK(monokai_carbon.edge_incoming == QColor("#A6E22E"));
+    CHECK(monokai_carbon.edge_mutual == QColor("#E6DB74"));
+    CHECK(monokai_carbon.edge_path == QColor("#F92672"));
+    CHECK(monokai_carbon.edge_race == QColor("#AE81FF"));
+
+    const auto& solarized_paper = themes[6];
+    CHECK(solarized_paper.name == "Solarized Paper");
+    CHECK_FALSE(solarized_paper.is_dark);
+    CHECK(solarized_paper.window_bg == QColor("#FDF6E3"));
+    CHECK(solarized_paper.panel_bg == QColor("#EEE8D5"));
+    CHECK(solarized_paper.elevated_bg == QColor("#F5EFDC"));
+    CHECK(solarized_paper.canvas_bg == QColor("#F7F0DC"));
+    CHECK(solarized_paper.border == QColor("#D3CBB8"));
+    CHECK(solarized_paper.text_primary == QColor("#073642"));
+    CHECK(solarized_paper.text_secondary == QColor("#586E75"));
+    CHECK(solarized_paper.accent == QColor("#268BD2"));
+    CHECK(solarized_paper.edge_outgoing == QColor("#268BD2"));
+    CHECK(solarized_paper.edge_incoming == QColor("#859900"));
+    CHECK(solarized_paper.edge_mutual == QColor("#B58900"));
+    CHECK(solarized_paper.edge_path == QColor("#DC322F"));
+    CHECK(solarized_paper.edge_race == QColor("#2AA198"));
+
+    const auto& arctic_mist = themes[7];
+    CHECK(arctic_mist.name == "Arctic Mist");
+    CHECK_FALSE(arctic_mist.is_dark);
+    CHECK(arctic_mist.window_bg == QColor("#F0F4F8"));
+    CHECK(arctic_mist.panel_bg == QColor("#E6EDF5"));
+    CHECK(arctic_mist.elevated_bg == QColor("#FFFFFF"));
+    CHECK(arctic_mist.canvas_bg == QColor("#F7FAFD"));
+    CHECK(arctic_mist.border == QColor("#CBD5E1"));
+    CHECK(arctic_mist.text_primary == QColor("#1A202C"));
+    CHECK(arctic_mist.text_secondary == QColor("#4A5568"));
+    CHECK(arctic_mist.accent == QColor("#2B6CB0"));
+    CHECK(arctic_mist.edge_outgoing == QColor("#2B6CB0"));
+    CHECK(arctic_mist.edge_incoming == QColor("#2F855A"));
+    CHECK(arctic_mist.edge_mutual == QColor("#B7791F"));
+    CHECK(arctic_mist.edge_path == QColor("#C53030"));
+    CHECK(arctic_mist.edge_race == QColor("#2C7A7B"));
 
     for (const auto& t : themes) {
         for (const QColor& c : t.category_colors) {
@@ -130,9 +228,14 @@ TEST_CASE("Built-in themes match design tokens and polarity", "[theme]") {
         }
     }
 
-    CHECK(wiki::ui::theme::ThemePalette::fromBuiltIn(
-              wiki::ui::theme::BuiltInTheme::CoolArctic)
-              .name == "Cool Arctic");
+    CHECK(ThemePalette::fromBuiltIn(BuiltInTheme::ObsidianDark).name == "Obsidian Dark");
+    CHECK(ThemePalette::fromBuiltIn(BuiltInTheme::CrispDaylight).name == "Crisp Daylight");
+    CHECK(ThemePalette::fromBuiltIn(BuiltInTheme::MidnightSlate).name == "Midnight Slate");
+    CHECK(ThemePalette::fromBuiltIn(BuiltInTheme::NordPolar).name == "Nord Polar");
+    CHECK(ThemePalette::fromBuiltIn(BuiltInTheme::GruvboxEspresso).name == "Gruvbox Espresso");
+    CHECK(ThemePalette::fromBuiltIn(BuiltInTheme::MonokaiCarbon).name == "Monokai Carbon");
+    CHECK(ThemePalette::fromBuiltIn(BuiltInTheme::SolarizedPaper).name == "Solarized Paper");
+    CHECK(ThemePalette::fromBuiltIn(BuiltInTheme::ArcticMist).name == "Arctic Mist");
 }
 
 TEST_CASE("ThemePalette JSON serialization round-trips and validates strictly", "[theme]") {
@@ -196,6 +299,9 @@ TEST_CASE("ThemePalette expands QSS, reader CSS, and GL uniforms cleanly", "[the
         CHECK(qss.contains(QStringLiteral("QMainWindow")));
         CHECK(qss.contains(QStringLiteral("QSplitter::handle")));
         CHECK(qss.contains(QStringLiteral("QToolBar")));
+        CHECK(qss.contains(QStringLiteral("QToolButton")));
+        CHECK(qss.contains(QStringLiteral("QToolButton[accordion=\"true\"]")));
+        CHECK(qss.contains(QStringLiteral("QScrollArea")));
         CHECK(qss.contains(QStringLiteral("QLineEdit")));
         CHECK(qss.contains(QStringLiteral("QPushButton")));
         CHECK(qss.contains(QStringLiteral("QComboBox")));
@@ -218,12 +324,14 @@ TEST_CASE("ThemePalette expands QSS, reader CSS, and GL uniforms cleanly", "[the
         CHECK_FALSE(css.contains(QStringLiteral("}}")));
         CHECK(css.contains(QStringLiteral("body")));
         CHECK(css.contains(QStringLiteral("table.infobox")));
+        CHECK(css.contains(QStringLiteral("width: 100%;")));
+        CHECK(css.contains(QStringLiteral("width: 34%;")));
         CHECK(css.contains(QStringLiteral("table.wikitable")));
         CHECK(css.contains(QStringLiteral(".redlink")));
         CHECK(css.contains(QStringLiteral("blockquote")));
         CHECK(css.contains(QStringLiteral("code")));
         CHECK(css.contains(QStringLiteral("pre")));
-        CHECK(css.contains(theme.reader_redlink.name(QColor::HexRgb).toUpper()));
+        CHECK(css.contains(theme.text_muted.name(QColor::HexRgb).toUpper()));
 
         const auto uniforms = theme.packGlUniforms();
         CHECK_THAT(uniforms.params[0],
@@ -249,6 +357,30 @@ TEST_CASE("ThemePalette expands QSS, reader CSS, and GL uniforms cleanly", "[the
             checkRgbaInUnitRange(s);
         }
     }
+
+    const auto& base = wiki::ui::theme::ThemePalette::obsidianDark();
+    const QString css_80 =
+        base.buildReaderCss(QStringLiteral("IBM Plex Sans"), QStringLiteral("IBM Plex Mono"), 80);
+    const QString css_100 =
+        base.buildReaderCss(QStringLiteral("IBM Plex Sans"), QStringLiteral("IBM Plex Mono"), 100);
+    const QString css_140 =
+        base.buildReaderCss(QStringLiteral("IBM Plex Sans"), QStringLiteral("IBM Plex Mono"), 140);
+    CHECK(css_80.contains(QStringLiteral("font-size: 10.8px;")));
+    CHECK(css_100.contains(QStringLiteral("font-size: 13.5px;")));
+    CHECK(css_140.contains(QStringLiteral("font-size: 18.9px;")));
+    CHECK(css_80 != css_100);
+    CHECK(css_100 != css_140);
+
+    const QString css_low =
+        base.buildReaderCss(QStringLiteral("IBM Plex Sans"), QStringLiteral("IBM Plex Mono"), 40);
+    const QString css_70 =
+        base.buildReaderCss(QStringLiteral("IBM Plex Sans"), QStringLiteral("IBM Plex Mono"), 70);
+    const QString css_high =
+        base.buildReaderCss(QStringLiteral("IBM Plex Sans"), QStringLiteral("IBM Plex Mono"), 250);
+    const QString css_180 =
+        base.buildReaderCss(QStringLiteral("IBM Plex Sans"), QStringLiteral("IBM Plex Mono"), 180);
+    CHECK(css_low == css_70);
+    CHECK(css_high == css_180);
 }
 
 TEST_CASE("FontLoader registers all bundled IBM Plex TTF resources", "[theme][fonts]") {
@@ -265,4 +397,63 @@ TEST_CASE("FontLoader registers all bundled IBM Plex TTF resources", "[theme][fo
     const QStringList all_families = QFontDatabase::families();
     CHECK(all_families.contains(fonts->sans_family));
     CHECK(all_families.contains(fonts->mono_family));
+}
+
+TEST_CASE("IconLoader loads and tints all 16 bundled Lucide SVG icons", "[theme][icons]") {
+    (void)ensureOffscreenGuiApp();
+
+    constexpr std::array<std::string_view, 16> kExpectedIcons = {{
+        "panel-left",
+        "panel-right",
+        "folder-open",
+        "palette",
+        "maximize-2",
+        "tag",
+        "search",
+        "zoom-in",
+        "zoom-out",
+        "rotate-ccw",
+        "chevron-down",
+        "chevron-right",
+        "arrow-left",
+        "arrow-right",
+        "crosshair",
+        "sliders-horizontal",
+    }};
+
+    const QColor tint = wiki::ui::theme::ThemePalette::obsidianDark().accent;
+    for (const std::string_view name : kExpectedIcons) {
+        INFO("Icon: " << name);
+        CHECK(wiki::ui::theme::IconLoader::hasIcon(name));
+        const QIcon icon = wiki::ui::theme::IconLoader::tintedIcon(name, tint, 16);
+        CHECK_FALSE(icon.isNull());
+
+        const QPixmap pm1x = icon.pixmap(QSize(16, 16), 1.0);
+        CHECK_FALSE(pm1x.isNull());
+        CHECK(pm1x.size() == QSize(16, 16));
+
+        const QPixmap pm2x = icon.pixmap(QSize(16, 16), 2.0);
+        CHECK_FALSE(pm2x.isNull());
+        CHECK(pm2x.size() == QSize(32, 32));
+        CHECK_THAT(pm2x.devicePixelRatio(), Catch::Matchers::WithinAbs(2.0, 1e-6));
+
+        const QImage img = pm1x.toImage();
+        bool has_tinted_pixel = false;
+        for (int y = 0; y < img.height() && !has_tinted_pixel; ++y) {
+            for (int x = 0; x < img.width(); ++x) {
+                const QColor px = img.pixelColor(x, y);
+                if (px.alpha() > 0 && px.blue() > px.red()) {
+                    has_tinted_pixel = true;
+                    break;
+                }
+            }
+        }
+        CHECK(has_tinted_pixel);
+    }
+
+    CHECK_FALSE(wiki::ui::theme::IconLoader::hasIcon("nonexistent-icon"));
+    CHECK_FALSE(wiki::ui::theme::IconLoader::hasIcon("../icons/panel-left"));
+    CHECK(wiki::ui::theme::IconLoader::tintedIcon("nonexistent-icon", tint, 16).isNull());
+    CHECK(wiki::ui::theme::IconLoader::tintedIcon("panel-left", tint, 0).isNull());
+    CHECK(wiki::ui::theme::IconLoader::tintedIcon("panel-left", QColor(), 16).isNull());
 }
