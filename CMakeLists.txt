@@ -134,6 +134,8 @@ if(WIKI_QT6_CORE_LOC)
 else()
     set(WIKI_QT_BIN_DIR "${Qt6_DIR}/../../../bin")
 endif()
+get_filename_component(WIKI_QT_ROOT_DIR "${WIKI_QT_BIN_DIR}" DIRECTORY)
+set(WIKI_QT_PLUGINS_DIR "${WIKI_QT_ROOT_DIR}/plugins")
 find_program(WIKI_WINDEPLOYQT_EXE windeployqt HINTS "${WIKI_QT_BIN_DIR}")
 
 function(wiki_deploy_runtime_deps target_name deploy_qt_gui)
@@ -162,6 +164,16 @@ function(wiki_deploy_runtime_deps target_name deploy_qt_gui)
                     "$<TARGET_FILE:${target_name}>"
                 VERBATIM
             )
+            if(EXISTS "${WIKI_QT_PLUGINS_DIR}/platforms/qoffscreen.dll")
+                add_custom_command(TARGET ${target_name} POST_BUILD
+                    COMMAND "${CMAKE_COMMAND}" -E make_directory
+                        "$<TARGET_FILE_DIR:${target_name}>/platforms"
+                    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                        "${WIKI_QT_PLUGINS_DIR}/platforms/qoffscreen.dll"
+                        "$<TARGET_FILE_DIR:${target_name}>/platforms"
+                    VERBATIM
+                )
+            endif()
         elseif(EXISTS "${WIKI_QT_BIN_DIR}/Qt6Core.dll")
             add_custom_command(TARGET ${target_name} POST_BUILD
                 COMMAND "${CMAKE_COMMAND}" -E copy_if_different
@@ -178,7 +190,7 @@ function(wiki_register_test test_target)
     if(WIN32 AND MINGW)
         set_tests_properties("${test_target}" PROPERTIES
             ENVIRONMENT_MODIFICATION
-            "PATH=path_list_prepend:${WIKI_QT_BIN_DIR};PATH=path_list_prepend:${WIKI_COMPILER_BIN_DIR}"
+            "PATH=path_list_prepend:${WIKI_QT_BIN_DIR};PATH=path_list_prepend:${WIKI_COMPILER_BIN_DIR};QT_PLUGIN_PATH=path_list_prepend:${WIKI_QT_PLUGINS_DIR}"
         )
     endif()
 endfunction()
@@ -357,7 +369,7 @@ if(BUILD_TESTING)
     if(TARGET wiki_theme AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_theme_palette.cpp")
         add_executable(test_theme_palette tests/test_theme_palette.cpp)
         target_link_libraries(test_theme_palette PRIVATE wiki_theme wiki_core wiki_warnings Catch2::Catch2WithMain)
-        wiki_deploy_runtime_deps(test_theme_palette FALSE)
+        wiki_deploy_runtime_deps(test_theme_palette TRUE)
         wiki_register_test(test_theme_palette)
     endif()
 

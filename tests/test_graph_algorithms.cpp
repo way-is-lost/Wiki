@@ -1,0 +1,446 @@
+#include "core/binary_codec.hpp"
+#include "core/csr_graph.hpp"
+#include "core/graph_algorithms.hpp"
+#include "core/structural_classifier.hpp"
+#include "core/title_index.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <numeric>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace {
+
+[[nodiscard]] std::uint64_t nextRng(std::uint64_t& state) noexcept {
+    state += 0x9e3779b97f4a7c15ULL;
+    std::uint64_t z = state;
+    z = (z ^ (z >> 30u)) * 0xbf58476d1ce4e5b9ULL;
+    z = (z ^ (z >> 27u)) * 0x94d049bb133111ebULL;
+    return z ^ (z >> 31u);
+}
+
+struct OwnedGraph {
+    wiki::core::CsrBuildResult csr;
+    std::vector<wiki::core::NodeMeta> meta;
+    std::vector<std::uint32_t> title_offsets;
+    std::vector<char> title_blob;
+    std::vector<wiki::core::DocId> sorted_order;
+    std::vector<std::byte> serialized;
+    wiki::core::GraphView view{};
+    wiki::core::CsrGraph graph{};
+};
+
+OwnedGraph finalizeGraph(
+    wiki::core::CsrBuilder& builder,
+    std::vector<wiki::core::NodeMeta> custom_meta = {}) {
+    OwnedGraph out{};
+    out.csr = builder.build();
+    const std::uint32_t n = out.csr.node_count;
+
+    const auto cls = wiki::core::classifyGraphStructure(
+        n, out.csr.out_row_ptr, out.csr.out_col_idx,
+        out.csr.in_row_ptr, out.csr.in_col_idx, out.csr.had_raw_links);
+    const auto pr = wiki::core::computePageRank(
+        n, out.csr.out_row_ptr, out.csr.out_col_idx);
+
+    out.meta = std::move(custom_meta);
+    out.meta.resize(n);
+    for (wiki::core::DocId i = 0; i < n; ++i) {
+        out.meta[i].out_degree = out.csr.out_row_ptr[i + 1u] - out.csr.out_row_ptr[i];
+        out.meta[i].in_degree = out.csr.in_row_ptr[i + 1u] - out.csr.in_row_ptr[i];
+        out.meta[i].pagerank_score = pr[i];
+        out.meta[i].structural_class = static_cast<std::uint8_t>(cls.classes[i]);
+        if (cls.in_lcc[i] != 0u) {
+            out.meta[i].flags |= wiki::core::NodeFlags::kInLargestComponent;
+        }
+        if (out.csr.had_raw_links[i] != 0u) {
+            out.meta[i].flags |= wiki::core::NodeFlags::kHadRawLinks;
+        }
+    }
+
+    out.title_offsets.push_back(0u);
+    for (wiki::core::DocId i = 0; i < n; ++i) {
+        const std::string t = "Article_" + std::to_string(i);
+        out.title_blob.insert(out.title_blob.end(), t.begin(), t.end());
+        out.title_offsets.push_back(static_cast<std::uint32_t>(out.title_blob.size()));
+    }
+    out.sorted_order = wiki::core::buildSortedTitleOrder(n, out.title_offsets, out.title_blob);
+
+    const wiki::core::GraphWriteInput input{
+        .node_count = out.csr.node_count,
+        .edge_count = out.csr.edge_count,
+        .out_row_ptr = out.csr.out_row_ptr,
+        .out_col_idx = out.csr.out_col_idx,
+        .in_row_ptr = out.csr.in_row_ptr,
+        .in_col_idx = out.csr.in_col_idx,
+        .node_meta = out.meta,
+        .title_offsets = out.title_offsets,
+        .title_blob = out.title_blob,
+        .sorted_title_order = out.sorted_order,
+    };
+    auto bytes = wiki::core::serializeGraph(input);
+    REQUIRE(bytes.has_value());
+    out.serialized = std::move(*bytes);
+    auto v = wiki::core::validateAndBindGraph(out.serialized);
+    REQUIRE(v.has_value());
+    out.view = *v;
+    out.graph = wiki::core::CsrGraph(out.view);
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("Bidirectional BFS matches Unidirectional BFS across 50 seeded random graphs",
+          "[core][algorithms][bfs]") {
+    std::uint64_t rng = 987654321ULL;
+
+    for (int trial = 0; trial < 50; ++trial) {
+        const std::uint32_t n = 18u + static_cast<std::uint32_t>(nextRng(rng) % 70u);
+        const std::uint32_t avg_deg = 1u + static_cast<std::uint32_t>(nextRng(rng) % 5u);
+        wiki::core::CsrBuilder builder(n);
+
+        for (std::uint32_t e = 0; e < n * avg_deg; ++e) {
+            const auto u = static_cast<wiki::core::DocId>(nextRng(rng) % n);
+            const auto v = static_cast<wiki::core::DocId>(nextRng(rng) % n);
+            builder.addRawEdge(u, v);
+        }
+
+        std::vector<wiki::core::NodeMeta> flags_meta(n);
+        for (std::uint32_t i = 0; i < n; ++i) {
+            const std::uint64_t r = nextRng(rng) % 10u;
+            if (r == 0u) {
+                flags_meta[i].flags |= wiki::core::NodeFlags::kDisambiguation;
+            } else if (r == 1u) {
+                flags_meta[i].flags |= wiki::core::NodeFlags::kListPage;
+            }
+        }
+        const OwnedGraph og = finalizeGraph(builder, std::move(flags_meta));
+
+        std::vector<std::uint8_t> custom_mask(n, 1u);
+        custom_mask[n / 2u] = 0u;
+
+        for (int q = 0; q < 10; ++q) {
+            const auto s = static_cast<wiki::core::DocId>(nextRng(rng) % n);
+            const auto t = static_cast<wiki::core::DocId>(nextRng(rng) % n);
+
+            wiki::core::PathFilter filter{};
+            if (q % 3 == 1) {
+                filter.exclude_disambiguation = true;
+            } else if (q % 3 == 2) {
+                filter.exclude_list_pages = true;
+                filter.custom_allowed_mask = custom_mask;
+            }
+
+            const auto bi = wiki::core::findShortestPath(og.graph, s, t, filter);
+            const auto uni = wiki::core::findShortestPathUnidirectional(og.graph, s, t, filter);
+
+            REQUIRE(bi.found == uni.found);
+            REQUIRE(bi.distance == uni.distance);
+            if (bi.found) {
+                REQUIRE(bi.path.size() == bi.distance + 1u);
+                REQUIRE(bi.path.front() == s);
+                REQUIRE(bi.path.back() == t);
+                for (std::size_t i = 0; i + 1u < bi.path.size(); ++i) {
+                    CHECK(og.graph.hasEdge(bi.path[i], bi.path[i + 1u]));
+                }
+                for (const auto node : bi.path) {
+                    if (filter.exclude_disambiguation) {
+                        CHECK_FALSE(og.graph.meta(node).isDisambiguation());
+                    }
+                    if (filter.exclude_list_pages) {
+                        CHECK_FALSE(og.graph.meta(node).isListPage());
+                    }
+                    if (!filter.custom_allowed_mask.empty()) {
+                        CHECK(filter.custom_allowed_mask[node] != 0u);
+                    }
+                }
+            } else {
+                CHECK_FALSE(bi.reason.empty());
+            }
+        }
+    }
+}
+
+TEST_CASE("findShortestPath explains structural reasons for unreachable targets",
+          "[core][algorithms][bfs]") {
+    // 0 -> 1 (DeadEnd), 2 -> 3 (Orphan 2), 4 <-> 5 (OrphanGroup)
+    wiki::core::CsrBuilder builder(6u);
+    builder.addRawEdge(0, 1);
+    builder.addRawEdge(2, 3);
+    builder.addRawEdge(4, 5);
+    builder.addRawEdge(5, 4);
+    const OwnedGraph og = finalizeGraph(builder);
+
+    const auto dead_start = wiki::core::findShortestPath(og.graph, 1, 0);
+    CHECK_FALSE(dead_start.found);
+    CHECK(dead_start.reason.find("0 outgoing links") != std::string::npos);
+
+    const auto orphan_target = wiki::core::findShortestPath(og.graph, 0, 2);
+    CHECK_FALSE(orphan_target.found);
+    CHECK(orphan_target.reason.find("0 incoming links") != std::string::npos);
+
+    const auto group_target = wiki::core::findShortestPath(og.graph, 0, 4);
+    CHECK_FALSE(group_target.found);
+    CHECK(group_target.reason.find("OrphanGroup") != std::string::npos);
+}
+
+TEST_CASE("computeHopWavefront tracks 1..10 hops, 255 beyond 10, and top-K ranking",
+          "[core][algorithms][wavefront]") {
+    // Chain 0 -> 1 -> ... -> 12 (13 nodes) + extra hop-1 neighbors 13, 14 from 0
+    // Node 15 is isolated (unreachable = 255).
+    wiki::core::CsrBuilder builder(16u);
+    for (wiki::core::DocId i = 0; i < 12u; ++i) {
+        builder.addRawEdge(i, i + 1u);
+    }
+    builder.addRawEdge(0, 13);
+    builder.addRawEdge(0, 14);
+    // Give node 14 higher in-degree by adding incoming link from 13 -> 14 and 2 -> 14
+    builder.addRawEdge(13, 14);
+    builder.addRawEdge(2, 14);
+    // Give node 13 higher in-degree than node 1 via 3 -> 13
+    builder.addRawEdge(3, 13);
+
+    const OwnedGraph og = finalizeGraph(builder);
+    const auto wf = wiki::core::computeHopWavefront(og.graph, 0u, 2u);
+
+    REQUIRE(wf.source == 0u);
+    REQUIRE(wf.distances.size() == 16u);
+    CHECK(wf.distances[0] == 0u);
+    CHECK(wf.distances[1] == 1u);
+    CHECK(wf.distances[13] == 1u);
+    CHECK(wf.distances[14] == 1u);
+    CHECK(wf.distances[10] == 10u);
+    CHECK(wf.distances[11] == 255u);
+    CHECK(wf.distances[12] == 255u);
+    CHECK(wf.distances[15] == 255u);
+
+    CHECK(wf.levels[0].depth == 1u);
+    CHECK(wf.levels[0].total_count == 3u);
+    REQUIRE(wf.levels[0].top_ranked.size() == 2u);
+    // Node 14 has in_degree 3, Node 13 has in_degree 2, Node 1 has in_degree 1
+    CHECK(wf.levels[0].top_ranked[0] == 14u);
+    CHECK(wf.levels[0].top_ranked[1] == 13u);
+
+    CHECK(wf.levels[9].depth == 10u);
+    CHECK(wf.levels[9].total_count == 1u);
+    CHECK(wf.levels[9].top_ranked == std::vector<wiki::core::DocId>{10u});
+}
+
+TEST_CASE("computePageRank conserves probability mass and ranks authority nodes highest",
+          "[core][algorithms][pagerank]") {
+    // Star-into-hub: 1,2,3,4 -> 0 (dangling hub 0) and 4 -> 1
+    wiki::core::CsrBuilder builder(5u);
+    builder.addRawEdge(1, 0);
+    builder.addRawEdge(2, 0);
+    builder.addRawEdge(3, 0);
+    builder.addRawEdge(4, 0);
+    builder.addRawEdge(4, 1);
+    const auto csr = builder.build();
+
+    const auto pr = wiki::core::computePageRank(
+        csr.node_count, csr.out_row_ptr, csr.out_col_idx, 0.85f, 30u);
+    REQUIRE(pr.size() == 5u);
+
+    double sum = 0.0;
+    for (const float v : pr) {
+        CHECK(std::isfinite(v));
+        CHECK(v > 0.0f);
+        sum += static_cast<double>(v);
+    }
+    CHECK(std::abs(sum - 1.0) < 1e-4);
+    CHECK(pr[0] > pr[1]);
+    CHECK(pr[1] > pr[2]);
+
+    CHECK(wiki::core::computePageRank(0u, {}, {}).empty());
+}
+
+TEST_CASE("detectCommunities runs deterministic Louvain+Leiden with connected communities",
+          "[core][algorithms][communities]") {
+    // 3 cliques of 8 nodes each, connected by 2 single bridges (0-8 and 8-16).
+    wiki::core::CsrBuilder builder(24u);
+    for (wiki::core::DocId c = 0u; c < 3u; ++c) {
+        const wiki::core::DocId base = c * 8u;
+        for (wiki::core::DocId i = 0u; i < 8u; ++i) {
+            for (wiki::core::DocId j = 0u; j < 8u; ++j) {
+                if (i != j) {
+                    builder.addRawEdge(base + i, base + j);
+                }
+            }
+        }
+    }
+    builder.addRawEdge(0, 8);
+    builder.addRawEdge(8, 16);
+    const auto csr = builder.build();
+
+    const auto res1 = wiki::core::detectCommunities(
+        csr.node_count, csr.out_row_ptr, csr.out_col_idx, 42u);
+    const auto res2 = wiki::core::detectCommunities(
+        csr.node_count, csr.out_row_ptr, csr.out_col_idx, 42u);
+
+    REQUIRE(res1.community_ids.size() == 24u);
+    CHECK(res1.community_ids == res2.community_ids);
+    CHECK(res1.community_count == 3u);
+    CHECK(res1.modularity > 0.50);
+
+    // Every clique should share a single community ID.
+    for (wiki::core::DocId c = 0u; c < 3u; ++c) {
+        const std::uint16_t cid = res1.community_ids[c * 8u];
+        for (wiki::core::DocId i = 1u; i < 8u; ++i) {
+            CHECK(res1.community_ids[c * 8u + i] == cid);
+        }
+    }
+
+    // Verify descending size ordering of community IDs on an asymmetric graph (clique 10 + clique 5).
+    wiki::core::CsrBuilder asym(15u);
+    for (wiki::core::DocId i = 0u; i < 10u; ++i) {
+        for (wiki::core::DocId j = 0u; j < 10u; ++j) {
+            if (i != j) asym.addRawEdge(i, j);
+        }
+    }
+    for (wiki::core::DocId i = 10u; i < 15u; ++i) {
+        for (wiki::core::DocId j = 10u; j < 15u; ++j) {
+            if (i != j) asym.addRawEdge(i, j);
+        }
+    }
+    asym.addRawEdge(0, 10);
+    const auto asym_csr = asym.build();
+    const auto asym_res = wiki::core::detectCommunities(
+        asym_csr.node_count, asym_csr.out_row_ptr, asym_csr.out_col_idx, 42u);
+    REQUIRE(asym_res.community_count == 2u);
+    CHECK(asym_res.community_ids[0] == 0u);   // Larger 10-node clique must get ID 0
+    CHECK(asym_res.community_ids[10] == 1u);  // Smaller 5-node clique must get ID 1
+}
+
+TEST_CASE("computeGlobalLayout normalizes LCC to radius 1.0 and isolates outer gallery bands",
+          "[core][algorithms][layout]") {
+    // Nodes 0..11: LCC ring+crosslinks
+    // Nodes 12..14: DeadEndOrphan
+    // Node 15: DisguisedDeadEndOrphan (self-loop)
+    // Nodes 16..18: isolated OrphanGroup (3-cycle)
+    // Nodes 19..20: isolated OrphanGroup (2-cycle)
+    wiki::core::CsrBuilder builder(21u);
+    for (wiki::core::DocId i = 0u; i < 12u; ++i) {
+        builder.addRawEdge(i, (i + 1u) % 12u);
+        builder.addRawEdge(i, (i + 3u) % 12u);
+    }
+    builder.addRawEdge(15, 15);
+    builder.addRawEdge(16, 17);
+    builder.addRawEdge(17, 18);
+    builder.addRawEdge(18, 16);
+    builder.addRawEdge(19, 20);
+    builder.addRawEdge(20, 19);
+
+    OwnedGraph og = finalizeGraph(builder);
+    const auto comms = wiki::core::detectCommunities(
+        og.csr.node_count, og.csr.out_row_ptr, og.csr.out_col_idx, 42u);
+    for (wiki::core::DocId i = 0u; i < og.csr.node_count; ++i) {
+        og.meta[i].community_id = comms.community_ids[i];
+    }
+
+    wiki::core::LayoutParams params{};
+    params.iterations = 80u;
+    params.seed = 42u;
+
+    const auto coords = wiki::core::computeGlobalLayout(
+        og.csr.node_count, og.csr.out_row_ptr, og.csr.out_col_idx, og.meta, params);
+    const auto coords2 = wiki::core::computeGlobalLayout(
+        og.csr.node_count, og.csr.out_row_ptr, og.csr.out_col_idx, og.meta, params);
+
+    REQUIRE(coords.size() == 21u);
+    for (std::size_t i = 0u; i < coords.size(); ++i) {
+        CHECK(std::isfinite(coords[i].x));
+        CHECK(std::isfinite(coords[i].y));
+        CHECK(coords[i].x == coords2[i].x);
+        CHECK(coords[i].y == coords2[i].y);
+    }
+
+    float max_lcc_r = 0.0f;
+    for (wiki::core::DocId i = 0u; i < 12u; ++i) {
+        const float r = std::hypot(coords[i].x, coords[i].y);
+        max_lcc_r = std::max(max_lcc_r, r);
+        CHECK(r <= 1.0001f);
+    }
+    CHECK(std::abs(max_lcc_r - 1.0f) < 1e-4f);
+
+    for (wiki::core::DocId i = 12u; i <= 15u; ++i) {
+        const float r = std::hypot(coords[i].x, coords[i].y);
+        CHECK(r >= 1.1999f);
+        CHECK(r <= 1.3401f);
+    }
+
+    for (wiki::core::DocId i = 16u; i <= 20u; ++i) {
+        const float r = std::hypot(coords[i].x, coords[i].y);
+        CHECK(r >= 1.4199f);
+        CHECK(r <= 1.6201f);
+    }
+}
+
+TEST_CASE("generateRacePair picks valid Normal LCC endpoints within par bounds",
+          "[core][algorithms][race]") {
+    // Build a 21-node graph: two dense 10-node clusters (0..9 and 10..19) connected by
+    // sparse bridges 0 -> 10 and 15 -> 0, plus an external Orphan feeder 20 -> 0 so the
+    // main SCC is Normal rather than an OrphanGroup.
+    wiki::core::CsrBuilder builder(21u);
+    for (wiki::core::DocId u = 0u; u < 10u; ++u) {
+        for (wiki::core::DocId step = 1u; step <= 5u; ++step) {
+            builder.addRawEdge(u, (u + step) % 10u);
+        }
+    }
+    for (wiki::core::DocId u = 10u; u < 20u; ++u) {
+        for (wiki::core::DocId step = 1u; step <= 5u; ++step) {
+            builder.addRawEdge(u, 10u + ((u - 10u + step) % 10u));
+        }
+    }
+    builder.addRawEdge(0, 10);
+    builder.addRawEdge(15, 0);
+    builder.addRawEdge(20, 0);
+
+    std::vector<wiki::core::NodeMeta> custom(21u);
+    custom[5].flags |= wiki::core::NodeFlags::kDisambiguation;
+    custom[14].flags |= wiki::core::NodeFlags::kListPage;
+
+    const OwnedGraph og = finalizeGraph(builder, std::move(custom));
+
+    wiki::core::RacePairConfig cfg{};
+    cfg.seed = 77u;
+    cfg.min_par = 3u;
+    cfg.max_par = 7u;
+    cfg.min_in_degree = 5u;
+    cfg.min_out_degree = 3u;
+    cfg.max_attempts = 256u;
+
+    const auto pair1 = wiki::core::generateRacePair(og.graph, cfg);
+    const auto pair2 = wiki::core::generateRacePair(og.graph, cfg);
+    REQUIRE(pair1.has_value());
+    REQUIRE(pair2.has_value());
+    CHECK(pair1->start == pair2->start);
+    CHECK(pair1->target == pair2->target);
+    CHECK(pair1->start != pair1->target);
+    CHECK(pair1->optimal_path.found);
+    CHECK(pair1->optimal_path.distance >= cfg.min_par);
+    CHECK(pair1->optimal_path.distance <= cfg.max_par);
+
+    for (const wiki::core::DocId endpoint : {pair1->start, pair1->target}) {
+        const auto& m = og.graph.meta(endpoint);
+        CHECK(m.structuralClassEnum() == wiki::core::StructuralClass::Normal);
+        CHECK(m.isInLargestComponent());
+        CHECK_FALSE(m.isDisambiguation());
+        CHECK_FALSE(m.isListPage());
+        CHECK(m.in_degree >= cfg.min_in_degree);
+        CHECK(m.out_degree >= cfg.min_out_degree);
+    }
+    for (const wiki::core::DocId step : pair1->optimal_path.path) {
+        CHECK_FALSE(og.graph.meta(step).isDisambiguation());
+        CHECK_FALSE(og.graph.meta(step).isListPage());
+    }
+
+    wiki::core::RacePairConfig bad_cfg = cfg;
+    bad_cfg.min_par = 9u;
+    bad_cfg.max_par = 3u;
+    CHECK_FALSE(wiki::core::generateRacePair(og.graph, bad_cfg).has_value());
+}

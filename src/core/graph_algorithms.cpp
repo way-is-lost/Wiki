@@ -1,0 +1,1410 @@
+#include "core/graph_algorithms.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <ranges>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace wiki::core {
+
+namespace {
+
+constexpr std::uint32_t kUnvisitedDist = std::numeric_limits<std::uint32_t>::max();
+constexpr std::uint8_t kWavefrontUnreachable = 255u;
+constexpr float kPi = 3.14159265358979323846f;
+constexpr float kGoldenAngle = 2.39996322972865332f;
+constexpr float kGoldenRatioFrac = 0.6180339887498949f;
+
+[[nodiscard]] constexpr std::uint64_t splitMix64(std::uint64_t& state) noexcept {
+    state += 0x9e3779b97f4a7c15ULL;
+    std::uint64_t z = state;
+    z = (z ^ (z >> 30u)) * 0xbf58476d1ce4e5b9ULL;
+    z = (z ^ (z >> 27u)) * 0x94d049bb133111ebULL;
+    return z ^ (z >> 31u);
+}
+
+[[nodiscard]] float randomUnitFloat(std::uint64_t& state) noexcept {
+    const std::uint64_t bits = splitMix64(state) >> 40u;
+    return static_cast<float>(bits) / static_cast<float>(1ULL << 24u);
+}
+
+[[nodiscard]] bool isAllowedVertex(
+    const CsrGraph& graph, DocId id, const PathFilter& filter) noexcept {
+    if (!graph.validDoc(id)) {
+        return false;
+    }
+    const NodeMeta& m = graph.meta(id);
+    if (filter.exclude_disambiguation && m.isDisambiguation()) {
+        return false;
+    }
+    if (filter.exclude_list_pages && m.isListPage()) {
+        return false;
+    }
+    if (!filter.custom_allowed_mask.empty()) {
+        if (id >= filter.custom_allowed_mask.size() || filter.custom_allowed_mask[id] == 0u) {
+            return false;
+        }
+    }
+    return true;
+}
+
+[[nodiscard]] std::string buildUnreachableReason(
+    const CsrGraph& graph, DocId start, DocId target, const PathFilter& filter) {
+    const NodeMeta& start_meta = graph.meta(start);
+    const NodeMeta& target_meta = graph.meta(target);
+    const std::string_view start_title = graph.title(start);
+    const std::string_view target_title = graph.title(target);
+
+    if (graph.outNeighbors(start).empty()) {
+        const StructuralClass cls = start_meta.structuralClassEnum();
+        return std::string("No path exists: start article '") + std::string(start_title) +
+               "' has 0 outgoing links (" + std::string(structuralClassName(cls)) + ").";
+    }
+    if (graph.inNeighbors(target).empty()) {
+        const StructuralClass cls = target_meta.structuralClassEnum();
+        return std::string("No path exists: target article '") + std::string(target_title) +
+               "' has 0 incoming links (" + std::string(structuralClassName(cls)) + ").";
+    }
+    if (target_meta.structuralClassEnum() == StructuralClass::OrphanGroup) {
+        return std::string("No path exists: target article '") + std::string(target_title) +
+               "' belongs to an isolated OrphanGroup with no incoming links from outside.";
+    }
+    if (start_meta.isInLargestComponent() != target_meta.isInLargestComponent()) {
+        return "No path exists: start and target articles lie in disconnected graph components.";
+    }
+    if (filter.exclude_disambiguation || filter.exclude_list_pages ||
+        !filter.custom_allowed_mask.empty()) {
+        return "No directed path exists under the active path filters.";
+    }
+    return "No directed path exists from start article to target article.";
+}
+
+struct SymGraph {
+    std::uint32_t node_count = 0;
+    std::vector<EdgeOffset> row_ptr;
+    std::vector<DocId> col_idx;
+    std::vector<double> weight;
+    std::vector<double> self_weight;
+    std::vector<double> strength;
+    double total_weight_2m = 0.0;
+};
+
+[[nodiscard]] SymGraph buildSymmetrizedGraph(
+    std::uint32_t node_count,
+    std::span<const EdgeOffset> out_row_ptr,
+    std::span<const DocId> out_col_idx) {
+    SymGraph sym{};
+    sym.node_count = node_count;
+    const std::size_t n = static_cast<std::size_t>(node_count);
+    sym.row_ptr.assign(n + 1u, 0u);
+    sym.self_weight.assign(n, 0.0);
+    sym.strength.assign(n, 0.0);
+
+    if (n == 0u || out_row_ptr.size() < n + 1u) {
+        return sym;
+    }
+
+    struct WeightedEdge {
+        DocId u = 0;
+        DocId v = 0;
+        double w = 1.0;
+    };
+
+    std::vector<WeightedEdge> edges;
+    edges.reserve(out_col_idx.size() * 2u);
+    for (DocId u = 0; u < node_count; ++u) {
+        const EdgeOffset b = out_row_ptr[u];
+        const EdgeOffset e = out_row_ptr[static_cast<std::size_t>(u) + 1u];
+        for (EdgeOffset k = b; k < e; ++k) {
+            const DocId v = out_col_idx[k];
+            if (v >= node_count || u == v) {
+                continue;
+            }
+            edges.push_back(WeightedEdge{u, v, 1.0});
+            edges.push_back(WeightedEdge{v, u, 1.0});
+        }
+    }
+
+    if (edges.empty()) {
+        return sym;
+    }
+
+    std::ranges::sort(edges, [](const WeightedEdge& a, const WeightedEdge& b) noexcept {
+        return a.u < b.u || (a.u == b.u && a.v < b.v);
+    });
+
+    std::size_t write_idx = 0u;
+    for (std::size_t i = 0u; i < edges.size(); ++i) {
+        if (write_idx > 0u &&
+            edges[write_idx - 1u].u == edges[i].u &&
+            edges[write_idx - 1u].v == edges[i].v) {
+            edges[write_idx - 1u].w += edges[i].w;
+        } else {
+            edges[write_idx++] = edges[i];
+        }
+    }
+    edges.resize(write_idx);
+
+    sym.col_idx.resize(edges.size());
+    sym.weight.resize(edges.size());
+
+    for (const WeightedEdge& e : edges) {
+        ++sym.row_ptr[static_cast<std::size_t>(e.u) + 1u];
+        sym.strength[e.u] += e.w;
+        sym.total_weight_2m += e.w;
+    }
+    for (std::size_t i = 1u; i <= n; ++i) {
+        sym.row_ptr[i] += sym.row_ptr[i - 1u];
+    }
+    for (std::size_t k = 0u; k < edges.size(); ++k) {
+        sym.col_idx[k] = edges[k].v;
+        sym.weight[k] = edges[k].w;
+    }
+
+    return sym;
+}
+
+[[nodiscard]] SymGraph aggregateSymGraph(
+    const SymGraph& g,
+    std::span<const std::uint32_t> part,
+    std::uint32_t new_n) {
+    SymGraph coarse{};
+    coarse.node_count = new_n;
+    const std::size_t nn = static_cast<std::size_t>(new_n);
+    coarse.row_ptr.assign(nn + 1u, 0u);
+    coarse.self_weight.assign(nn, 0.0);
+    coarse.strength.assign(nn, 0.0);
+    coarse.total_weight_2m = g.total_weight_2m;
+
+    for (DocId u = 0; u < g.node_count; ++u) {
+        const std::uint32_t cu = part[u];
+        coarse.self_weight[cu] += g.self_weight[u];
+        coarse.strength[cu] += g.strength[u];
+    }
+
+    struct CoarseEdge {
+        std::uint32_t u = 0;
+        std::uint32_t v = 0;
+        double w = 0.0;
+    };
+    std::vector<CoarseEdge> edges;
+    edges.reserve(g.col_idx.size());
+
+    for (DocId u = 0; u < g.node_count; ++u) {
+        const std::uint32_t cu = part[u];
+        const EdgeOffset b = g.row_ptr[u];
+        const EdgeOffset e = g.row_ptr[static_cast<std::size_t>(u) + 1u];
+        for (EdgeOffset k = b; k < e; ++k) {
+            const std::uint32_t cv = part[g.col_idx[k]];
+            const double w = g.weight[k];
+            if (cu == cv) {
+                coarse.self_weight[cu] += w;
+            } else {
+                edges.push_back(CoarseEdge{cu, cv, w});
+            }
+        }
+    }
+
+    if (edges.empty()) {
+        return coarse;
+    }
+
+    std::ranges::sort(edges, [](const CoarseEdge& a, const CoarseEdge& b) noexcept {
+        return a.u < b.u || (a.u == b.u && a.v < b.v);
+    });
+
+    std::size_t write_idx = 0u;
+    for (std::size_t i = 0u; i < edges.size(); ++i) {
+        if (write_idx > 0u &&
+            edges[write_idx - 1u].u == edges[i].u &&
+            edges[write_idx - 1u].v == edges[i].v) {
+            edges[write_idx - 1u].w += edges[i].w;
+        } else {
+            edges[write_idx++] = edges[i];
+        }
+    }
+    edges.resize(write_idx);
+
+    coarse.col_idx.resize(edges.size());
+    coarse.weight.resize(edges.size());
+
+    for (const CoarseEdge& e : edges) {
+        ++coarse.row_ptr[static_cast<std::size_t>(e.u) + 1u];
+    }
+    for (std::size_t i = 1u; i <= nn; ++i) {
+        coarse.row_ptr[i] += coarse.row_ptr[i - 1u];
+    }
+    for (std::size_t k = 0u; k < edges.size(); ++k) {
+        coarse.col_idx[k] = edges[k].v;
+        coarse.weight[k] = edges[k].w;
+    }
+
+    return coarse;
+}
+
+[[nodiscard]] std::vector<DocId> deterministicPermutation(std::uint32_t n, std::uint64_t seed) {
+    std::vector<DocId> order(n);
+    for (std::uint32_t i = 0; i < n; ++i) {
+        order[i] = i;
+    }
+    std::uint64_t rng = seed + 0x517cc1b727220a95ULL;
+    for (std::uint32_t i = n; i > 1u; --i) {
+        const std::uint32_t j = static_cast<std::uint32_t>(splitMix64(rng) % i);
+        std::swap(order[i - 1u], order[j]);
+    }
+    return order;
+}
+
+[[nodiscard]] double computeModularity(
+    const SymGraph& g, std::span<const std::uint32_t> comm) {
+    if (g.total_weight_2m <= 0.0 || g.node_count == 0u) {
+        return 0.0;
+    }
+    std::uint32_t max_c = 0u;
+    for (std::uint32_t c : comm) {
+        max_c = std::max(max_c, c);
+    }
+    const std::size_t nc = static_cast<std::size_t>(max_c) + 1u;
+    std::vector<double> tot_k(nc, 0.0);
+    std::vector<double> in_w(nc, 0.0);
+
+    for (DocId u = 0; u < g.node_count; ++u) {
+        const std::uint32_t cu = comm[u];
+        tot_k[cu] += g.strength[u];
+        in_w[cu] += g.self_weight[u];
+        const EdgeOffset b = g.row_ptr[u];
+        const EdgeOffset e = g.row_ptr[static_cast<std::size_t>(u) + 1u];
+        for (EdgeOffset k = b; k < e; ++k) {
+            if (comm[g.col_idx[k]] == cu) {
+                in_w[cu] += g.weight[k];
+            }
+        }
+    }
+
+    double q = 0.0;
+    const double inv_2m = 1.0 / g.total_weight_2m;
+    for (std::size_t c = 0u; c < nc; ++c) {
+        if (tot_k[c] > 0.0) {
+            q += in_w[c] * inv_2m - (tot_k[c] * inv_2m) * (tot_k[c] * inv_2m);
+        }
+    }
+    return q;
+}
+
+// Barnes-Hut quadtree stored in a flat contiguous vector (zero owning raw pointers).
+struct QuadNode {
+    float cx = 0.0f;
+    float cy = 0.0f;
+    float half_size = 0.0f;
+    float mass = 0.0f;
+    float mass_x = 0.0f;
+    float mass_y = 0.0f;
+    std::int32_t body = -1;  // >= 0 single body, -1 empty, -2 internal or merged leaf
+    std::array<std::int32_t, 4> children = {-1, -1, -1, -1};
+};
+
+[[nodiscard]] constexpr std::size_t quadrantOf(
+    float x, float y, float cx, float cy) noexcept {
+    const std::size_t right = (x >= cx) ? 1u : 0u;
+    const std::size_t top = (y >= cy) ? 0u : 2u;
+    return top | right;
+}
+
+void insertBodyIterative(
+    std::vector<QuadNode>& tree,
+    std::int32_t root_idx,
+    std::int32_t body_idx,
+    float bx,
+    float by,
+    float bmass) {
+    constexpr int kMaxDepth = 30;
+    std::int32_t cur = root_idx;
+    int depth = 0;
+
+    while (true) {
+        QuadNode& node = tree[static_cast<std::size_t>(cur)];
+        if (node.body == -1 && node.children[0] == -1) {
+            node.body = body_idx;
+            node.mass = bmass;
+            node.mass_x = bx;
+            node.mass_y = by;
+            return;
+        }
+
+        if (depth >= kMaxDepth || node.half_size <= 1e-5f) {
+            const float new_mass = node.mass + bmass;
+            if (new_mass > 0.0f) {
+                node.mass_x = (node.mass_x * node.mass + bx * bmass) / new_mass;
+                node.mass_y = (node.mass_y * node.mass + by * bmass) / new_mass;
+            }
+            node.mass = new_mass;
+            node.body = -2;
+            return;
+        }
+
+        // Subdivide leaf if it holds a single body before inserting both.
+        if (node.body >= 0) {
+            const std::int32_t old_body = node.body;
+            const float old_x = node.mass_x;
+            const float old_y = node.mass_y;
+            const float old_mass = node.mass;
+            const float q_half = node.half_size * 0.5f;
+            const float ncx = node.cx;
+            const float ncy = node.cy;
+
+            node.body = -2;
+            const std::int32_t base_child = static_cast<std::int32_t>(tree.size());
+            tree[static_cast<std::size_t>(cur)].children = {
+                base_child, base_child + 1, base_child + 2, base_child + 3};
+
+            tree.push_back(QuadNode{ncx - q_half, ncy + q_half, q_half, 0.0f, 0.0f, 0.0f, -1, {-1, -1, -1, -1}});
+            tree.push_back(QuadNode{ncx + q_half, ncy + q_half, q_half, 0.0f, 0.0f, 0.0f, -1, {-1, -1, -1, -1}});
+            tree.push_back(QuadNode{ncx - q_half, ncy - q_half, q_half, 0.0f, 0.0f, 0.0f, -1, {-1, -1, -1, -1}});
+            tree.push_back(QuadNode{ncx + q_half, ncy - q_half, q_half, 0.0f, 0.0f, 0.0f, -1, {-1, -1, -1, -1}});
+
+            // Note: `node` reference may be invalidated by push_back above; re-index `tree[cur]`.
+            const std::size_t old_q = quadrantOf(old_x, old_y, ncx, ncy);
+            QuadNode& old_child = tree[static_cast<std::size_t>(base_child) + old_q];
+            old_child.body = old_body;
+            old_child.mass = old_mass;
+            old_child.mass_x = old_x;
+            old_child.mass_y = old_y;
+        }
+
+        // Update center of mass on internal node and descend into child quadrant.
+        QuadNode& cur_node = tree[static_cast<std::size_t>(cur)];
+        const float new_mass = cur_node.mass + bmass;
+        if (new_mass > 0.0f) {
+            cur_node.mass_x = (cur_node.mass_x * cur_node.mass + bx * bmass) / new_mass;
+            cur_node.mass_y = (cur_node.mass_y * cur_node.mass + by * bmass) / new_mass;
+        }
+        cur_node.mass = new_mass;
+
+        const std::size_t q = quadrantOf(bx, by, cur_node.cx, cur_node.cy);
+        cur = cur_node.children[q];
+        ++depth;
+    }
+}
+
+}  // namespace
+
+ShortestPathResult findShortestPath(
+    const CsrGraph& graph, DocId start, DocId target, const PathFilter& filter) {
+    ShortestPathResult result{};
+    if (!graph.validDoc(start) || !graph.validDoc(target)) {
+        result.reason = "Invalid start or target article ID.";
+        return result;
+    }
+    if (!isAllowedVertex(graph, start, filter)) {
+        result.reason = "Start article is excluded by active path filters.";
+        return result;
+    }
+    if (!isAllowedVertex(graph, target, filter)) {
+        result.reason = "Target article is excluded by active path filters.";
+        return result;
+    }
+    if (start == target) {
+        result.found = true;
+        result.distance = 0u;
+        result.path = {start};
+        return result;
+    }
+
+    const std::size_t n = graph.nodeCount();
+    std::vector<std::uint32_t> fwd_dist(n, kUnvisitedDist);
+    std::vector<std::uint32_t> bwd_dist(n, kUnvisitedDist);
+    std::vector<DocId> fwd_parent(n, kInvalidDocId);
+    std::vector<DocId> bwd_parent(n, kInvalidDocId);
+
+    fwd_dist[start] = 0u;
+    bwd_dist[target] = 0u;
+
+    std::vector<DocId> fwd_frontier = {start};
+    std::vector<DocId> bwd_frontier = {target};
+    std::vector<DocId> next_frontier;
+
+    DocId meet_node = kInvalidDocId;
+    std::uint32_t best_dist = kUnvisitedDist;
+
+    while (!fwd_frontier.empty() && !bwd_frontier.empty()) {
+        next_frontier.clear();
+        if (fwd_frontier.size() <= bwd_frontier.size()) {
+            for (const DocId u : fwd_frontier) {
+                const std::uint32_t next_d = fwd_dist[u] + 1u;
+                for (const DocId v : graph.outNeighbors(u)) {
+                    if (!isAllowedVertex(graph, v, filter)) {
+                        continue;
+                    }
+                    if (fwd_dist[v] == kUnvisitedDist) {
+                        fwd_dist[v] = next_d;
+                        fwd_parent[v] = u;
+                        next_frontier.push_back(v);
+                        if (bwd_dist[v] != kUnvisitedDist) {
+                            const std::uint32_t total = next_d + bwd_dist[v];
+                            if (total < best_dist || (total == best_dist && v < meet_node)) {
+                                best_dist = total;
+                                meet_node = v;
+                            }
+                        }
+                    }
+                }
+            }
+            fwd_frontier.swap(next_frontier);
+        } else {
+            for (const DocId v : bwd_frontier) {
+                const std::uint32_t next_d = bwd_dist[v] + 1u;
+                for (const DocId u : graph.inNeighbors(v)) {
+                    if (!isAllowedVertex(graph, u, filter)) {
+                        continue;
+                    }
+                    if (bwd_dist[u] == kUnvisitedDist) {
+                        bwd_dist[u] = next_d;
+                        bwd_parent[u] = v;
+                        next_frontier.push_back(u);
+                        if (fwd_dist[u] != kUnvisitedDist) {
+                            const std::uint32_t total = fwd_dist[u] + next_d;
+                            if (total < best_dist || (total == best_dist && u < meet_node)) {
+                                best_dist = total;
+                                meet_node = u;
+                            }
+                        }
+                    }
+                }
+            }
+            bwd_frontier.swap(next_frontier);
+        }
+
+        if (meet_node != kInvalidDocId) {
+            break;
+        }
+    }
+
+    if (meet_node == kInvalidDocId) {
+        result.reason = buildUnreachableReason(graph, start, target, filter);
+        return result;
+    }
+
+    std::vector<DocId> prefix;
+    for (DocId cur = meet_node; cur != kInvalidDocId; cur = fwd_parent[cur]) {
+        prefix.push_back(cur);
+    }
+    std::ranges::reverse(prefix);
+
+    for (DocId cur = bwd_parent[meet_node]; cur != kInvalidDocId; cur = bwd_parent[cur]) {
+        prefix.push_back(cur);
+    }
+
+    result.found = true;
+    result.distance = static_cast<std::uint32_t>(prefix.size() - 1u);
+    result.path = std::move(prefix);
+    return result;
+}
+
+ShortestPathResult findShortestPathUnidirectional(
+    const CsrGraph& graph, DocId start, DocId target, const PathFilter& filter) {
+    ShortestPathResult result{};
+    if (!graph.validDoc(start) || !graph.validDoc(target)) {
+        result.reason = "Invalid start or target article ID.";
+        return result;
+    }
+    if (!isAllowedVertex(graph, start, filter)) {
+        result.reason = "Start article is excluded by active path filters.";
+        return result;
+    }
+    if (!isAllowedVertex(graph, target, filter)) {
+        result.reason = "Target article is excluded by active path filters.";
+        return result;
+    }
+    if (start == target) {
+        result.found = true;
+        result.distance = 0u;
+        result.path = {start};
+        return result;
+    }
+
+    const std::size_t n = graph.nodeCount();
+    std::vector<std::uint8_t> visited(n, 0u);
+    std::vector<DocId> parent(n, kInvalidDocId);
+    std::vector<DocId> queue;
+    queue.reserve(std::min<std::size_t>(n, 4096u));
+
+    visited[start] = 1u;
+    queue.push_back(start);
+
+    bool found = false;
+    std::size_t head = 0u;
+    while (head < queue.size() && !found) {
+        const DocId u = queue[head++];
+        for (const DocId v : graph.outNeighbors(u)) {
+            if (visited[v] != 0u || !isAllowedVertex(graph, v, filter)) {
+                continue;
+            }
+            visited[v] = 1u;
+            parent[v] = u;
+            if (v == target) {
+                found = true;
+                break;
+            }
+            queue.push_back(v);
+        }
+    }
+
+    if (!found) {
+        result.reason = buildUnreachableReason(graph, start, target, filter);
+        return result;
+    }
+
+    std::vector<DocId> path;
+    for (DocId cur = target; cur != kInvalidDocId; cur = parent[cur]) {
+        path.push_back(cur);
+    }
+    std::ranges::reverse(path);
+
+    result.found = true;
+    result.distance = static_cast<std::uint32_t>(path.size() - 1u);
+    result.path = std::move(path);
+    return result;
+}
+
+HopWavefrontResult computeHopWavefront(
+    const CsrGraph& graph, DocId source, std::size_t top_k_per_level) {
+    HopWavefrontResult result{};
+    const std::size_t n = graph.nodeCount();
+    result.distances.assign(n, kWavefrontUnreachable);
+    for (std::size_t i = 0u; i < result.levels.size(); ++i) {
+        result.levels[i].depth = static_cast<std::uint8_t>(i + 1u);
+    }
+
+    if (!graph.validDoc(source)) {
+        return result;
+    }
+
+    result.source = source;
+    result.distances[source] = 0u;
+
+    std::vector<DocId> frontier = {source};
+    std::vector<DocId> next_frontier;
+
+    auto rank_cmp = [&graph](DocId a, DocId b) noexcept {
+        const NodeMeta& ma = graph.meta(a);
+        const NodeMeta& mb = graph.meta(b);
+        if (ma.in_degree != mb.in_degree) {
+            return ma.in_degree > mb.in_degree;
+        }
+        if (ma.pagerank_score != mb.pagerank_score) {
+            return ma.pagerank_score > mb.pagerank_score;
+        }
+        return a < b;
+    };
+
+    for (std::uint8_t depth = 1u; depth <= 10u; ++depth) {
+        next_frontier.clear();
+        for (const DocId u : frontier) {
+            for (const DocId v : graph.outNeighbors(u)) {
+                if (result.distances[v] == kWavefrontUnreachable) {
+                    result.distances[v] = depth;
+                    next_frontier.push_back(v);
+                }
+            }
+        }
+
+        HopLevelSummary& summary = result.levels[static_cast<std::size_t>(depth) - 1u];
+        summary.total_count = static_cast<std::uint32_t>(next_frontier.size());
+
+        if (next_frontier.empty()) {
+            break;
+        }
+
+        const std::size_t k = std::min(top_k_per_level, next_frontier.size());
+        if (k > 0u) {
+            if (k < next_frontier.size()) {
+                std::ranges::partial_sort(
+                    next_frontier.begin(),
+                    next_frontier.begin() + static_cast<std::ptrdiff_t>(k),
+                    next_frontier.end(),
+                    rank_cmp);
+            } else {
+                std::ranges::sort(next_frontier, rank_cmp);
+            }
+            summary.top_ranked.assign(
+                next_frontier.begin(),
+                next_frontier.begin() + static_cast<std::ptrdiff_t>(k));
+        }
+
+        frontier.swap(next_frontier);
+    }
+
+    return result;
+}
+
+std::vector<float> computePageRank(
+    std::uint32_t node_count,
+    std::span<const EdgeOffset> out_row_ptr,
+    std::span<const DocId> out_col_idx,
+    float damping,
+    std::uint32_t iterations) {
+    const std::size_t n = static_cast<std::size_t>(node_count);
+    if (n == 0u || out_row_ptr.size() < n + 1u) {
+        return {};
+    }
+
+    const double d = static_cast<double>(damping);
+    const double inv_n = 1.0 / static_cast<double>(n);
+    const double teleport_base = (1.0 - d) * inv_n;
+
+    std::vector<double> rank(n, inv_n);
+    std::vector<double> next_rank(n, 0.0);
+
+    for (std::uint32_t iter = 0u; iter < iterations; ++iter) {
+        std::ranges::fill(next_rank, 0.0);
+        double dangling_sum = 0.0;
+
+        for (DocId u = 0; u < node_count; ++u) {
+            const EdgeOffset begin = out_row_ptr[u];
+            const EdgeOffset end = out_row_ptr[static_cast<std::size_t>(u) + 1u];
+            const EdgeOffset deg = end - begin;
+            if (deg == 0u) {
+                dangling_sum += rank[u];
+            } else {
+                const double share = d * rank[u] / static_cast<double>(deg);
+                for (EdgeOffset e = begin; e < end; ++e) {
+                    const DocId v = out_col_idx[e];
+                    if (v < node_count) {
+                        next_rank[v] += share;
+                    }
+                }
+            }
+        }
+
+        const double uniform_add = teleport_base + d * dangling_sum * inv_n;
+        for (std::size_t i = 0u; i < n; ++i) {
+            next_rank[i] += uniform_add;
+        }
+        rank.swap(next_rank);
+    }
+
+    std::vector<float> result(n);
+    for (std::size_t i = 0u; i < n; ++i) {
+        result[i] = static_cast<float>(rank[i]);
+    }
+    return result;
+}
+
+CommunityResult detectCommunities(
+    std::uint32_t node_count,
+    std::span<const EdgeOffset> out_row_ptr,
+    std::span<const DocId> out_col_idx,
+    std::uint32_t seed) {
+    CommunityResult result{};
+    if (node_count == 0u) {
+        return result;
+    }
+
+    const SymGraph base_graph = buildSymmetrizedGraph(node_count, out_row_ptr, out_col_idx);
+    const std::size_t n_orig = static_cast<std::size_t>(node_count);
+
+    if (base_graph.total_weight_2m <= 0.0) {
+        result.community_ids.resize(n_orig);
+        for (std::uint32_t i = 0u; i < node_count; ++i) {
+            result.community_ids[i] =
+                static_cast<std::uint16_t>(std::min<std::uint32_t>(i, 65535u));
+        }
+        result.community_count = std::min<std::uint32_t>(node_count, 65536u);
+        result.modularity = 0.0;
+        return result;
+    }
+
+    std::vector<std::uint32_t> orig_to_curr(n_orig);
+    for (std::uint32_t i = 0u; i < node_count; ++i) {
+        orig_to_curr[i] = i;
+    }
+
+    SymGraph cur_graph = base_graph;
+    std::vector<std::uint32_t> init_comm(node_count);
+    for (std::uint32_t i = 0u; i < node_count; ++i) {
+        init_comm[i] = i;
+    }
+
+    for (std::uint32_t level = 0u; level < 16u; ++level) {
+        const std::uint32_t n = cur_graph.node_count;
+        std::vector<std::uint32_t> comm = std::move(init_comm);
+        std::vector<double> tot_weight(n, 0.0);
+        for (std::uint32_t u = 0u; u < n; ++u) {
+            tot_weight[comm[u]] += cur_graph.strength[u];
+        }
+
+        const std::vector<DocId> order =
+            deterministicPermutation(n, static_cast<std::uint64_t>(seed) + level * 131u);
+
+        // Fast queue-based local moving phase.
+        std::vector<DocId> active_queue = order;
+        std::vector<std::uint8_t> in_queue(n, 1u);
+        std::vector<double> comm_edge_w(n, 0.0);
+        std::vector<std::uint32_t> comm_stamp(n, 0u);
+        std::vector<std::uint32_t> touched_comms;
+        touched_comms.reserve(64u);
+
+        std::uint32_t stamp = 1u;
+        bool any_local_move = false;
+        const double inv_2m = 1.0 / cur_graph.total_weight_2m;
+        const std::size_t max_pops = static_cast<std::size_t>(n) * 16u;
+        std::size_t head = 0u;
+
+        while (head < active_queue.size() && head < max_pops) {
+            const DocId u = active_queue[head++];
+            in_queue[u] = 0u;
+
+            const std::uint32_t old_c = comm[u];
+            const double ku = cur_graph.strength[u];
+            tot_weight[old_c] -= ku;
+
+            ++stamp;
+            if (stamp == 0u) {
+                std::ranges::fill(comm_stamp, 0u);
+                stamp = 1u;
+            }
+            touched_comms.clear();
+
+            comm_stamp[old_c] = stamp;
+            comm_edge_w[old_c] = 0.0;
+            touched_comms.push_back(old_c);
+
+            const EdgeOffset eb = cur_graph.row_ptr[u];
+            const EdgeOffset ee = cur_graph.row_ptr[static_cast<std::size_t>(u) + 1u];
+            for (EdgeOffset k = eb; k < ee; ++k) {
+                const DocId v = cur_graph.col_idx[k];
+                const std::uint32_t cv = comm[v];
+                if (comm_stamp[cv] != stamp) {
+                    comm_stamp[cv] = stamp;
+                    comm_edge_w[cv] = 0.0;
+                    touched_comms.push_back(cv);
+                }
+                comm_edge_w[cv] += cur_graph.weight[k];
+            }
+
+            std::uint32_t best_c = old_c;
+            double best_score = comm_edge_w[old_c] - ku * tot_weight[old_c] * inv_2m;
+            const double old_score = best_score;
+
+            for (const std::uint32_t c : touched_comms) {
+                const double score = comm_edge_w[c] - ku * tot_weight[c] * inv_2m;
+                if (score > best_score + 1e-12 ||
+                    (std::abs(score - best_score) <= 1e-12 && c < best_c &&
+                     score > old_score + 1e-12)) {
+                    best_score = score;
+                    best_c = c;
+                }
+            }
+
+            comm[u] = best_c;
+            tot_weight[best_c] += ku;
+
+            if (best_c != old_c) {
+                any_local_move = true;
+                for (EdgeOffset k = eb; k < ee; ++k) {
+                    const DocId v = cur_graph.col_idx[k];
+                    if (comm[v] != best_c && in_queue[v] == 0u) {
+                        in_queue[v] = 1u;
+                        active_queue.push_back(v);
+                    }
+                }
+            }
+        }
+
+        // Leiden connectivity refinement pass: singleton-only merging constrained inside
+        // each coarse community so every refined subcommunity is guaranteed connected.
+        std::vector<std::uint32_t> ref_comm(n);
+        std::vector<std::uint32_t> ref_size(n, 1u);
+        std::vector<double> ref_tot(n, 0.0);
+        for (std::uint32_t u = 0u; u < n; ++u) {
+            ref_comm[u] = u;
+            ref_tot[u] = cur_graph.strength[u];
+        }
+
+        for (const DocId u : order) {
+            if (ref_size[ref_comm[u]] != 1u) {
+                continue;
+            }
+            const std::uint32_t coarse_u = comm[u];
+            const double ku = cur_graph.strength[u];
+
+            ++stamp;
+            if (stamp == 0u) {
+                std::ranges::fill(comm_stamp, 0u);
+                stamp = 1u;
+            }
+            touched_comms.clear();
+
+            const EdgeOffset eb = cur_graph.row_ptr[u];
+            const EdgeOffset ee = cur_graph.row_ptr[static_cast<std::size_t>(u) + 1u];
+            for (EdgeOffset k = eb; k < ee; ++k) {
+                const DocId v = cur_graph.col_idx[k];
+                if (comm[v] != coarse_u) {
+                    continue;
+                }
+                const std::uint32_t rv = ref_comm[v];
+                if (comm_stamp[rv] != stamp) {
+                    comm_stamp[rv] = stamp;
+                    comm_edge_w[rv] = 0.0;
+                    touched_comms.push_back(rv);
+                }
+                comm_edge_w[rv] += cur_graph.weight[k];
+            }
+
+            std::uint32_t best_rc = ref_comm[u];
+            double best_gain = 0.0;
+            for (const std::uint32_t rc : touched_comms) {
+                if (rc == ref_comm[u]) {
+                    continue;
+                }
+                const double gain = comm_edge_w[rc] - ku * ref_tot[rc] * inv_2m;
+                if (gain > best_gain + 1e-12 ||
+                    (std::abs(gain - best_gain) <= 1e-12 && gain > 0.0 && rc < best_rc)) {
+                    best_gain = gain;
+                    best_rc = rc;
+                }
+            }
+
+            if (best_rc != ref_comm[u]) {
+                const std::uint32_t old_rc = ref_comm[u];
+                ref_size[old_rc] = 0u;
+                ref_tot[old_rc] = 0.0;
+                ref_comm[u] = best_rc;
+                ++ref_size[best_rc];
+                ref_tot[best_rc] += ku;
+            }
+        }
+
+        // Dense-number refined communities and coarse communities.
+        constexpr std::uint32_t kUnassigned = std::numeric_limits<std::uint32_t>::max();
+        std::vector<std::uint32_t> ref_remap(n, kUnassigned);
+        std::uint32_t new_n = 0u;
+        for (std::uint32_t u = 0u; u < n; ++u) {
+            const std::uint32_t rc = ref_comm[u];
+            if (ref_remap[rc] == kUnassigned) {
+                ref_remap[rc] = new_n++;
+            }
+        }
+        std::vector<std::uint32_t> dense_ref(n);
+        for (std::uint32_t u = 0u; u < n; ++u) {
+            dense_ref[u] = ref_remap[ref_comm[u]];
+        }
+
+        std::vector<std::uint32_t> coarse_remap(n, kUnassigned);
+        std::uint32_t num_coarse = 0u;
+        std::vector<std::uint32_t> next_init_comm(new_n, 0u);
+        for (std::uint32_t u = 0u; u < n; ++u) {
+            const std::uint32_t cc = comm[u];
+            if (coarse_remap[cc] == kUnassigned) {
+                coarse_remap[cc] = num_coarse++;
+            }
+            next_init_comm[dense_ref[u]] = coarse_remap[cc];
+        }
+
+        for (std::size_t orig = 0u; orig < n_orig; ++orig) {
+            orig_to_curr[orig] = dense_ref[orig_to_curr[orig]];
+        }
+
+        if (new_n == n || (!any_local_move && new_n == num_coarse)) {
+            break;
+        }
+
+        cur_graph = aggregateSymGraph(cur_graph, dense_ref, new_n);
+        init_comm = std::move(next_init_comm);
+    }
+
+    // Final connectivity safeguard on the original graph: ensure every community is
+    // strictly connected by splitting any accidentally disconnected subgraph.
+    std::vector<std::uint32_t> connected_comm(n_orig, kUnvisitedDist);
+    std::vector<DocId> bfs_queue;
+    std::uint32_t split_count = 0u;
+    for (DocId s = 0u; s < node_count; ++s) {
+        if (connected_comm[s] != kUnvisitedDist) {
+            continue;
+        }
+        const std::uint32_t target_c = orig_to_curr[s];
+        const std::uint32_t cid = split_count++;
+        connected_comm[s] = cid;
+        bfs_queue.clear();
+        bfs_queue.push_back(s);
+        std::size_t qh = 0u;
+        while (qh < bfs_queue.size()) {
+            const DocId u = bfs_queue[qh++];
+            const EdgeOffset eb = base_graph.row_ptr[u];
+            const EdgeOffset ee = base_graph.row_ptr[static_cast<std::size_t>(u) + 1u];
+            for (EdgeOffset k = eb; k < ee; ++k) {
+                const DocId v = base_graph.col_idx[k];
+                if (connected_comm[v] == kUnvisitedDist && orig_to_curr[v] == target_c) {
+                    connected_comm[v] = cid;
+                    bfs_queue.push_back(v);
+                }
+            }
+        }
+    }
+
+    // Remap community IDs in descending order of community size (tie-break by min DocId).
+    struct CommSummary {
+        std::uint32_t old_id = 0;
+        std::uint32_t size = 0;
+        DocId min_doc = kInvalidDocId;
+    };
+    std::vector<CommSummary> summaries(split_count);
+    for (std::uint32_t c = 0u; c < split_count; ++c) {
+        summaries[c].old_id = c;
+    }
+    for (DocId u = 0u; u < node_count; ++u) {
+        CommSummary& s = summaries[connected_comm[u]];
+        ++s.size;
+        s.min_doc = std::min(s.min_doc, u);
+    }
+
+    std::ranges::sort(summaries, [](const CommSummary& a, const CommSummary& b) noexcept {
+        if (a.size != b.size) {
+            return a.size > b.size;
+        }
+        return a.min_doc < b.min_doc;
+    });
+
+    std::vector<std::uint32_t> final_remap(split_count, 0u);
+    for (std::uint32_t rank = 0u; rank < split_count; ++rank) {
+        final_remap[summaries[rank].old_id] = rank;
+    }
+
+    std::vector<std::uint32_t> final_comm_32(n_orig);
+    result.community_ids.resize(n_orig);
+    for (std::size_t i = 0u; i < n_orig; ++i) {
+        const std::uint32_t rank = final_remap[connected_comm[i]];
+        final_comm_32[i] = rank;
+        result.community_ids[i] =
+            static_cast<std::uint16_t>(std::min<std::uint32_t>(rank, 65535u));
+    }
+    result.community_count = std::min<std::uint32_t>(split_count, 65536u);
+    result.modularity = computeModularity(base_graph, final_comm_32);
+    return result;
+}
+
+std::vector<Vec2f> computeGlobalLayout(
+    std::uint32_t node_count,
+    std::span<const EdgeOffset> out_row_ptr,
+    std::span<const DocId> out_col_idx,
+    std::span<const NodeMeta> meta,
+    const LayoutParams& params) {
+    const std::size_t n = static_cast<std::size_t>(node_count);
+    std::vector<Vec2f> coords(n);
+    if (n == 0u) {
+        return coords;
+    }
+
+    const SymGraph sym = buildSymmetrizedGraph(node_count, out_row_ptr, out_col_idx);
+
+    // 1. Identify Weakly Connected Components to separate LCC vs outer gallery islands.
+    std::vector<std::uint32_t> comp_id(n, kUnvisitedDist);
+    std::vector<std::vector<DocId>> components;
+    std::vector<DocId> queue;
+    std::uint32_t lcc_comp = 0u;
+    std::size_t lcc_size = 0u;
+
+    for (DocId start = 0u; start < node_count; ++start) {
+        if (comp_id[start] != kUnvisitedDist) {
+            continue;
+        }
+        const std::uint32_t cid = static_cast<std::uint32_t>(components.size());
+        comp_id[start] = cid;
+        queue.clear();
+        queue.push_back(start);
+
+        std::size_t head = 0u;
+        while (head < queue.size()) {
+            const DocId u = queue[head++];
+            const EdgeOffset eb = sym.row_ptr[u];
+            const EdgeOffset ee = sym.row_ptr[static_cast<std::size_t>(u) + 1u];
+            for (EdgeOffset k = eb; k < ee; ++k) {
+                const DocId v = sym.col_idx[k];
+                if (comp_id[v] == kUnvisitedDist) {
+                    comp_id[v] = cid;
+                    queue.push_back(v);
+                }
+            }
+        }
+        if (queue.size() > lcc_size) {
+            lcc_size = queue.size();
+            lcc_comp = cid;
+        }
+        components.push_back(queue);
+    }
+
+    // Partition vertices into LCC, outer-ring singletons (DeadEndOrphan / DisguisedDeadEndOrphan),
+    // and outer cluster pockets (isolated non-LCC components / OrphanGroup).
+    std::vector<DocId> lcc_nodes;
+    std::vector<DocId> outer_ring_orphans;
+    std::vector<std::vector<DocId>> outer_pockets;
+
+    for (std::uint32_t cid = 0u; cid < components.size(); ++cid) {
+        const auto& comp = components[cid];
+        if (cid == lcc_comp && lcc_size > 1u) {
+            lcc_nodes = comp;
+        } else if (comp.size() == 1u) {
+            const DocId u = comp[0];
+            const StructuralClass cls =
+                (u < meta.size()) ? meta[u].structuralClassEnum() : StructuralClass::DeadEndOrphan;
+            if (cid == lcc_comp && cls != StructuralClass::DeadEndOrphan &&
+                cls != StructuralClass::DisguisedDeadEndOrphan) {
+                lcc_nodes = comp;
+            } else {
+                outer_ring_orphans.push_back(u);
+            }
+        } else {
+            outer_pockets.push_back(comp);
+        }
+    }
+
+    // 2. Layout LCC via community-seeded initialization + Barnes-Hut ForceAtlas2.
+    if (lcc_nodes.size() == 1u) {
+        coords[lcc_nodes[0]] = Vec2f{0.0f, 0.0f};
+    } else if (lcc_nodes.size() > 1u) {
+        const std::size_t ln = lcc_nodes.size();
+        std::vector<std::int32_t> global_to_local(n, -1);
+        for (std::size_t i = 0u; i < ln; ++i) {
+            global_to_local[lcc_nodes[i]] = static_cast<std::int32_t>(i);
+        }
+
+        // Community-seeded initial positions.
+        std::vector<std::uint16_t> comm_ids;
+        comm_ids.reserve(ln);
+        for (const DocId u : lcc_nodes) {
+            comm_ids.push_back((u < meta.size()) ? meta[u].community_id : std::uint16_t{0u});
+        }
+        std::vector<std::uint16_t> unique_comms = comm_ids;
+        std::ranges::sort(unique_comms);
+        const auto uniq = std::ranges::unique(unique_comms);
+        unique_comms.erase(uniq.begin(), uniq.end());
+
+        std::uint64_t rng = static_cast<std::uint64_t>(params.seed) + 0x243f6a8885a308d3ULL;
+        std::vector<Vec2f> pos(ln);
+        std::vector<float> mass(ln, 1.0f);
+
+        for (std::size_t i = 0u; i < ln; ++i) {
+            const DocId u = lcc_nodes[i];
+            const std::uint32_t deg =
+                sym.row_ptr[static_cast<std::size_t>(u) + 1u] - sym.row_ptr[u];
+            mass[i] = static_cast<float>(deg) + 1.0f;
+
+            const float angle_jitter = randomUnitFloat(rng) * 2.0f * kPi;
+            const float rad_jitter = 0.14f * std::sqrt(randomUnitFloat(rng));
+            if (unique_comms.size() > 1u) {
+                const auto it = std::ranges::lower_bound(unique_comms, comm_ids[i]);
+                const std::size_t c_idx =
+                    static_cast<std::size_t>(std::distance(unique_comms.begin(), it));
+                const float c_frac =
+                    (static_cast<float>(c_idx) + 0.5f) / static_cast<float>(unique_comms.size());
+                const float c_rad = 0.25f + 0.55f * std::sqrt(c_frac);
+                const float c_ang = static_cast<float>(c_idx) * kGoldenAngle;
+                pos[i].x = c_rad * std::cos(c_ang) + rad_jitter * std::cos(angle_jitter);
+                pos[i].y = c_rad * std::sin(c_ang) + rad_jitter * std::sin(angle_jitter);
+            } else {
+                const float frac =
+                    (static_cast<float>(i) + 0.5f) / static_cast<float>(ln);
+                const float r = 0.75f * std::sqrt(frac);
+                const float ang = static_cast<float>(i) * kGoldenAngle + 0.15f * randomUnitFloat(rng);
+                pos[i].x = r * std::cos(ang);
+                pos[i].y = r * std::sin(ang);
+            }
+        }
+
+        // Build compact CSR adjacency for LCC local indices.
+        std::vector<EdgeOffset> lcc_row_ptr(ln + 1u, 0u);
+        for (std::size_t i = 0u; i < ln; ++i) {
+            const DocId u = lcc_nodes[i];
+            lcc_row_ptr[i + 1u] = sym.row_ptr[static_cast<std::size_t>(u) + 1u] - sym.row_ptr[u];
+        }
+        for (std::size_t i = 1u; i <= ln; ++i) {
+            lcc_row_ptr[i] += lcc_row_ptr[i - 1u];
+        }
+        std::vector<std::int32_t> lcc_col_idx(lcc_row_ptr[ln]);
+        std::vector<float> lcc_edge_w(lcc_row_ptr[ln]);
+        for (std::size_t i = 0u; i < ln; ++i) {
+            const DocId u = lcc_nodes[i];
+            const EdgeOffset sb = sym.row_ptr[u];
+            const EdgeOffset se = sym.row_ptr[static_cast<std::size_t>(u) + 1u];
+            EdgeOffset dst = lcc_row_ptr[i];
+            for (EdgeOffset k = sb; k < se; ++k) {
+                lcc_col_idx[dst] = global_to_local[sym.col_idx[k]];
+                lcc_edge_w[dst] = static_cast<float>(sym.weight[k]);
+                ++dst;
+            }
+        }
+
+        std::vector<Vec2f> prev_force(ln);
+        std::vector<Vec2f> cur_force(ln);
+        std::vector<QuadNode> tree;
+        tree.reserve(ln * 2u + 64u);
+
+        const float theta2 = params.theta * params.theta;
+        const float rep_k = 0.04f * params.scaling;
+        const float eps2 = 1e-4f;
+        const std::uint32_t total_iters = std::max<std::uint32_t>(1u, params.iterations);
+
+        for (std::uint32_t iter = 0u; iter < total_iters; ++iter) {
+            float min_x = pos[0].x;
+            float max_x = pos[0].x;
+            float min_y = pos[0].y;
+            float max_y = pos[0].y;
+            for (std::size_t i = 1u; i < ln; ++i) {
+                min_x = std::min(min_x, pos[i].x);
+                max_x = std::max(max_x, pos[i].x);
+                min_y = std::min(min_y, pos[i].y);
+                max_y = std::max(max_y, pos[i].y);
+            }
+
+            const float half_span =
+                std::max({(max_x - min_x) * 0.5f, (max_y - min_y) * 0.5f, 1e-2f}) * 1.05f;
+            const float root_cx = (min_x + max_x) * 0.5f;
+            const float root_cy = (min_y + max_y) * 0.5f;
+
+            tree.clear();
+            tree.push_back(QuadNode{root_cx, root_cy, half_span, 0.0f, 0.0f, 0.0f, -1, {-1, -1, -1, -1}});
+            for (std::size_t i = 0u; i < ln; ++i) {
+                insertBodyIterative(
+                    tree, 0, static_cast<std::int32_t>(i), pos[i].x, pos[i].y, mass[i]);
+            }
+
+            const std::ptrdiff_t s_ln = static_cast<std::ptrdiff_t>(ln);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 64)
+#endif
+            for (std::ptrdiff_t si = 0; si < s_ln; ++si) {
+                const std::size_t i = static_cast<std::size_t>(si);
+                const float px = pos[i].x;
+                const float py = pos[i].y;
+                const float mi = mass[i];
+
+                float fx = -params.gravity * mi * px;
+                float fy = -params.gravity * mi * py;
+
+                // Iterative Barnes-Hut repulsion traversal (zero per-thread heap allocs).
+                std::array<std::int32_t, 128> stack{};
+                std::size_t sp = 0u;
+                stack[sp++] = 0;
+
+                while (sp > 0u) {
+                    const std::int32_t nid = stack[--sp];
+                    const QuadNode& node = tree[static_cast<std::size_t>(nid)];
+                    if (node.mass <= 0.0f || node.body == static_cast<std::int32_t>(i)) {
+                        continue;
+                    }
+
+                    const float dx = px - node.mass_x;
+                    const float dy = py - node.mass_y;
+                    const float dist2 = dx * dx + dy * dy;
+                    const float width = node.half_size * 2.0f;
+
+                    const bool is_leaf = (node.children[0] == -1);
+                    if (is_leaf || (width * width < theta2 * dist2)) {
+                        const float inv = rep_k * mi * node.mass / (dist2 + eps2);
+                        fx += dx * inv;
+                        fy += dy * inv;
+                    } else {
+                        for (const std::int32_t child : node.children) {
+                            if (child >= 0 && sp < stack.size()) {
+                                stack[sp++] = child;
+                            }
+                        }
+                    }
+                }
+
+                // Linear attraction along undirected edges.
+                const EdgeOffset eb = lcc_row_ptr[i];
+                const EdgeOffset ee = lcc_row_ptr[i + 1u];
+                for (EdgeOffset k = eb; k < ee; ++k) {
+                    const std::size_t j = static_cast<std::size_t>(lcc_col_idx[k]);
+                    const float w = lcc_edge_w[k];
+                    fx += w * (pos[j].x - px);
+                    fy += w * (pos[j].y - py);
+                }
+
+                cur_force[i] = Vec2f{fx, fy};
+            }
+
+            const float progress =
+                static_cast<float>(iter) / static_cast<float>(total_iters);
+            const float cool = 1.0f - 0.85f * progress;
+            const float max_step = 0.16f * cool + 0.008f;
+
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+            for (std::ptrdiff_t si = 0; si < s_ln; ++si) {
+                const std::size_t i = static_cast<std::size_t>(si);
+                const float fx = cur_force[i].x;
+                const float fy = cur_force[i].y;
+                const float pfx = prev_force[i].x;
+                const float pfy = prev_force[i].y;
+
+                const float swx = fx - pfx;
+                const float swy = fy - pfy;
+                const float trx = 0.5f * (fx + pfx);
+                const float try_val = 0.5f * (fy + pfy);
+
+                const float swing = std::hypot(swx, swy);
+                const float traction = std::hypot(trx, try_val);
+                const float speed = cool * 0.25f * (traction + 0.5f) / (swing + 1.0f);
+
+                float disp_x = fx * speed;
+                float disp_y = fy * speed;
+                const float disp_len = std::hypot(disp_x, disp_y);
+                if (disp_len > max_step && disp_len > 1e-8f) {
+                    const float scale = max_step / disp_len;
+                    disp_x *= scale;
+                    disp_y *= scale;
+                }
+
+                pos[i].x += disp_x;
+                pos[i].y += disp_y;
+                prev_force[i] = cur_force[i];
+            }
+        }
+
+        // Center LCC at origin and normalize maximum radius to 1.0.
+        double sum_x = 0.0;
+        double sum_y = 0.0;
+        for (const Vec2f& p : pos) {
+            sum_x += static_cast<double>(p.x);
+            sum_y += static_cast<double>(p.y);
+        }
+        const float cx = static_cast<float>(sum_x / static_cast<double>(ln));
+        const float cy = static_cast<float>(sum_y / static_cast<double>(ln));
+
+        float max_r = 0.0f;
+        for (Vec2f& p : pos) {
+            p.x -= cx;
+            p.y -= cy;
+            max_r = std::max(max_r, std::hypot(p.x, p.y));
+        }
+
+        const float inv_r = (max_r > 1e-6f) ? (1.0f / max_r) : 1.0f;
+        for (std::size_t i = 0u; i < ln; ++i) {
+            coords[lcc_nodes[i]] = Vec2f{pos[i].x * inv_r, pos[i].y * inv_r};
+        }
+    }
+
+    // 3. Place DeadEndOrphan / DisguisedDeadEndOrphan on structured outer ring r in [1.20, 1.34].
+    if (!outer_ring_orphans.empty()) {
+        std::ranges::sort(outer_ring_orphans, [&meta](DocId a, DocId b) noexcept {
+            const std::uint8_t ca = (a < meta.size()) ? meta[a].primary_category_id : 0u;
+            const std::uint8_t cb = (b < meta.size()) ? meta[b].primary_category_id : 0u;
+            if (ca != cb) {
+                return ca < cb;
+            }
+            return a < b;
+        });
+
+        const std::size_t k_count = outer_ring_orphans.size();
+        for (std::size_t i = 0u; i < k_count; ++i) {
+            const float angle = (2.0f * kPi * static_cast<float>(i)) /
+                                static_cast<float>(k_count);
+            const float band =
+                std::fmod(static_cast<float>(i) * kGoldenRatioFrac, 1.0f);
+            const float radius = 1.20f + 0.14f * band;
+            const DocId u = outer_ring_orphans[i];
+            coords[u] = Vec2f{radius * std::cos(angle), radius * std::sin(angle)};
+        }
+    }
+
+    // 4. Place isolated non-LCC components / OrphanGroup in outer cluster pockets r in [1.42, 1.62].
+    if (!outer_pockets.empty()) {
+        std::ranges::sort(outer_pockets, [](const auto& a, const auto& b) noexcept {
+            if (a.size() != b.size()) {
+                return a.size() > b.size();
+            }
+            return a.front() < b.front();
+        });
+
+        const std::size_t m_count = outer_pockets.size();
+        for (std::size_t p_idx = 0u; p_idx < m_count; ++p_idx) {
+            const auto& comp = outer_pockets[p_idx];
+            const float center_angle =
+                (2.0f * kPi * static_cast<float>(p_idx)) / static_cast<float>(m_count);
+            const float ring_frac =
+                std::fmod(static_cast<float>(p_idx) * kGoldenRatioFrac, 1.0f);
+            const float center_r = 1.48f + 0.08f * ring_frac;  // [1.48, 1.56]
+            const float cx = center_r * std::cos(center_angle);
+            const float cy = center_r * std::sin(center_angle);
+
+            const float angular_cap =
+                (m_count > 1u) ? (0.55f * kPi * center_r / static_cast<float>(m_count)) : 0.055f;
+            const float pocket_r = std::min(
+                {0.055f, angular_cap, 0.012f * std::sqrt(static_cast<float>(comp.size()))});
+
+            for (std::size_t j = 0u; j < comp.size(); ++j) {
+                const float local_frac =
+                    (static_cast<float>(j) + 0.5f) / static_cast<float>(comp.size());
+                const float lr = pocket_r * std::sqrt(local_frac);
+                const float la = static_cast<float>(j) * kGoldenAngle + center_angle;
+                coords[comp[j]] = Vec2f{cx + lr * std::cos(la), cy + lr * std::sin(la)};
+            }
+        }
+    }
+
+    return coords;
+}
+
+std::expected<RacePairResult, std::string> generateRacePair(
+    const CsrGraph& graph, const RacePairConfig& config) {
+    if (config.min_par > config.max_par) {
+        return std::unexpected("Invalid RacePairConfig: min_par exceeds max_par");
+    }
+
+    std::vector<DocId> candidates;
+    const std::uint32_t n = graph.nodeCount();
+    candidates.reserve(n / 4u + 16u);
+
+    for (DocId id = 0u; id < n; ++id) {
+        const NodeMeta& m = graph.meta(id);
+        if (m.structuralClassEnum() == StructuralClass::Normal &&
+            m.isInLargestComponent() &&
+            !m.isDisambiguation() &&
+            !m.isListPage() &&
+            m.in_degree >= config.min_in_degree &&
+            m.out_degree >= config.min_out_degree) {
+            candidates.push_back(id);
+        }
+    }
+
+    if (candidates.size() < 2u) {
+        return std::unexpected(
+            "Insufficient eligible Normal LCC articles matching race criteria");
+    }
+
+    PathFilter filter{};
+    filter.exclude_disambiguation = true;
+    filter.exclude_list_pages = true;
+
+    std::uint64_t rng = config.seed;
+    const std::size_t cand_count = candidates.size();
+
+    for (std::uint32_t attempt = 0u; attempt < config.max_attempts; ++attempt) {
+        const std::size_t idx_a = static_cast<std::size_t>(splitMix64(rng) % cand_count);
+        std::size_t idx_b = static_cast<std::size_t>(splitMix64(rng) % (cand_count - 1u));
+        if (idx_b >= idx_a) {
+            ++idx_b;
+        }
+
+        const DocId start = candidates[idx_a];
+        const DocId target = candidates[idx_b];
+        ShortestPathResult path = findShortestPath(graph, start, target, filter);
+        if (path.found && path.distance >= config.min_par && path.distance <= config.max_par) {
+            return RacePairResult{start, target, std::move(path)};
+        }
+    }
+
+    return std::unexpected(
+        "Could not find a race pair within par bounds after max_attempts");
+}
+
+}  // namespace wiki::core
