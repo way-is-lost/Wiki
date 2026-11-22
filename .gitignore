@@ -1,0 +1,16 @@
+# Build artifacts & project-local dependency cache
+build/
+.cache/
+compile_commands.json
+CMakeUserPresets.json
+
+# Raw & processed Wikipedia datasets (large local artifacts)
+data/raw/
+data/processed/
+data/processed_*/
+*.bin
+*.db
+*.db-wal
+*.db-shm
+*.xml
+*.bz2
