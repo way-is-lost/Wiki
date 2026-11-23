@@ -27,6 +27,7 @@
 #include <format>
 #include <limits>
 #include <memory>
+#include <numbers>
 #include <span>
 #include <string>
 #include <string_view>
@@ -50,6 +51,15 @@ constexpr std::size_t kMaxBackboneEdges = 5000u;
 constexpr std::size_t kMaxTopLabelHubs = 300u;
 constexpr std::size_t kMaxRenderedLabels = 24u;
 constexpr double kLabelPaddingPx = 8.0;
+
+constexpr std::size_t kMaxEgoNeighbors = 150u;
+constexpr std::size_t kMaxEgoNodes = 1u + kMaxEgoNeighbors;
+constexpr float kEgoMutualRadius = 0.42f;
+constexpr float kEgoDirectedRadius = 0.78f;
+constexpr float kEgoMaxRadius = 0.95f;
+constexpr std::uint32_t kEgoSpringStepsPerFrame = 4u;
+constexpr std::uint32_t kMaxEgoSpringSteps = 240u;
+constexpr float kEgoConvergenceEps = 1e-4f;
 
 constexpr std::uint32_t kOnPathBit = 1u << 26u;
 constexpr std::uint32_t kOnRaceBit = 1u << 27u;
@@ -144,7 +154,6 @@ uniform vec2 u_px_to_ndc;
 uniform float u_zoom;
 uniform uint u_color_mode;
 uniform uint u_sizing_mode;
-uniform uint u_structural_mask;
 uniform uint u_selected_id;
 uniform uint u_hovered_id;
 uniform uint u_has_selection;
@@ -156,9 +165,8 @@ out vec4 v_ring_color;
 flat out uint v_ring_flags;
 
 void main() {
-    uint s_cls = (a_packed_meta >> 21u) & 7u;
     uint vis_bit = (a_packed_meta >> 24u) & 1u;
-    if (vis_bit == 0u || ((u_structural_mask >> s_cls) & 1u) == 0u) {
+    if (vis_bit == 0u) {
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         v_local_px = vec2(0.0);
         v_radius_px = 0.0;
@@ -171,6 +179,7 @@ void main() {
     uint doc_id = uint(gl_InstanceID);
     uint comm_id = a_packed_meta & 0xFFFFu;
     uint cat_id = (a_packed_meta >> 16u) & 0x1Fu;
+    uint s_cls = (a_packed_meta >> 21u) & 7u;
     uint in_lcc = (a_packed_meta >> 25u) & 1u;
     uint on_path = (a_packed_meta >> 26u) & 1u;
     uint on_race = (a_packed_meta >> 27u) & 1u;
@@ -464,7 +473,6 @@ uniform vec2 u_world_to_ndc;
 uniform vec2 u_px_to_ndc;
 uniform vec2 u_viewport_px;
 uniform uint u_color_mode;
-uniform uint u_structural_mask;
 uniform uint u_has_selection;
 
 out float v_perp_px;
@@ -487,10 +495,9 @@ vec3 resolveEndpointColor(uint meta) {
 }
 
 void main() {
-    uint s_cls0 = (a_meta0 >> 21u) & 7u;
-    uint s_cls1 = (a_meta1 >> 21u) & 7u;
-    if (((u_structural_mask >> s_cls0) & 1u) == 0u ||
-        ((u_structural_mask >> s_cls1) & 1u) == 0u) {
+    uint vis0 = (a_meta0 >> 24u) & 1u;
+    uint vis1 = (a_meta1 >> 24u) & 1u;
+    if (vis0 == 0u || vis1 == 0u) {
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         v_perp_px = 0.0;
         v_half_w_px = 0.0;
@@ -581,7 +588,6 @@ uniform vec2 u_px_to_ndc;
 uniform float u_zoom;
 uniform uint u_color_mode;
 uniform uint u_sizing_mode;
-uniform uint u_structural_mask;
 uniform uint u_selected_id;
 uniform uint u_hovered_id;
 uniform uint u_has_selection;
@@ -590,9 +596,8 @@ out vec2 v_uv;
 out vec4 v_halo_color;
 
 void main() {
-    uint s_cls = (a_packed_meta >> 21u) & 7u;
     uint vis_bit = (a_packed_meta >> 24u) & 1u;
-    if (vis_bit == 0u || ((u_structural_mask >> s_cls) & 1u) == 0u) {
+    if (vis_bit == 0u) {
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         v_uv = vec2(0.0);
         v_halo_color = vec4(0.0);
@@ -615,6 +620,7 @@ void main() {
 
     uint comm_id = a_packed_meta & 0xFFFFu;
     uint cat_id = (a_packed_meta >> 16u) & 0x1Fu;
+    uint s_cls = (a_packed_meta >> 21u) & 7u;
     uint in_lcc = (a_packed_meta >> 25u) & 1u;
 
     float zoom_boost = clamp(pow(max(u_zoom, 0.25), 0.24), 0.75, 2.25);
@@ -730,6 +736,21 @@ void main() {
 }  // namespace
 
 struct GraphViewport::Impl {
+    enum class EgoRelation : std::uint8_t {
+        Center = 0,
+        Mutual = 1,
+        Outgoing = 2,
+        Incoming = 3,
+    };
+
+    struct EgoEdge {
+        core::DocId u = 0u;
+        core::DocId v = 0u;
+        std::uint16_t u_slot = 0u;
+        std::uint16_t v_slot = 0u;
+        bool is_mutual = false;
+    };
+
     const storage::MappedGraphStore* store = nullptr;
     SpatialIndex spatial_index;
 
@@ -738,7 +759,11 @@ struct GraphViewport::Impl {
 
     ColorMode color_mode = ColorMode::Community;
     NodeSizingMode sizing_mode = NodeSizingMode::DegreeScaled;
+    ViewMode view_mode = ViewMode::GlobalMap;
+    bool ego_spring_enabled = true;
     std::uint8_t structural_mask = 0x7Fu;
+    int category_filter = -1;
+    bool interaction_locked = false;
 
     core::DocId selected_id = core::kInvalidDocId;
     core::DocId hovered_id = core::kInvalidDocId;
@@ -747,10 +772,20 @@ struct GraphViewport::Impl {
     std::vector<core::DocId> player_trail;
     std::vector<std::uint8_t> hop_distances;
     std::vector<std::uint8_t> visible_mask;
+    std::vector<std::uint8_t> subset_mask;
+    std::vector<core::Vec2f> active_coords;
     std::vector<core::DocId> top_label_hubs;
+    std::vector<std::pair<core::DocId, core::DocId>> backbone_pairs;
     std::vector<NodeInstanceGpu> nodes_staging;
     std::vector<EdgeInstanceGpu> edges_staging;
     std::vector<BackboneEdgeGpu> backbone_staging;
+
+    // Local Ego subgraph state (<= 151 nodes: center at index 0 + up to 150 neighbors).
+    core::DocId ego_center_id = core::kInvalidDocId;
+    std::vector<core::DocId> ego_nodes;
+    std::vector<EgoRelation> ego_relations;
+    std::vector<std::int16_t> ego_slot;
+    std::vector<EgoEdge> ego_edges;
 
     bool show_labels = true;
     QString label_font_family = QStringLiteral("IBM Plex Sans");
@@ -767,7 +802,17 @@ struct GraphViewport::Impl {
     float target_center_y = 0.0f;
     float target_zoom = 1.0f;
 
+    float bookmarked_global_center_x = 0.0f;
+    float bookmarked_global_center_y = 0.0f;
+    float bookmarked_global_zoom = 1.0f;
+    bool has_global_bookmark = false;
+
     QTimer anim_timer;
+    bool camera_anim_active = false;
+    bool ego_spring_active = false;
+    std::uint32_t ego_spring_steps_done = 0u;
+    bool spatial_index_dirty = false;
+
     bool dragging = false;
     QPointF press_pos{};
     QPointF last_mouse_pos{};
@@ -806,7 +851,6 @@ struct GraphViewport::Impl {
     GLint u_node_zoom = -1;
     GLint u_node_color_mode = -1;
     GLint u_node_sizing_mode = -1;
-    GLint u_node_structural_mask = -1;
     GLint u_node_selected_id = -1;
     GLint u_node_hovered_id = -1;
     GLint u_node_has_selection = -1;
@@ -817,7 +861,6 @@ struct GraphViewport::Impl {
     GLint u_glow_zoom = -1;
     GLint u_glow_color_mode = -1;
     GLint u_glow_sizing_mode = -1;
-    GLint u_glow_structural_mask = -1;
     GLint u_glow_selected_id = -1;
     GLint u_glow_hovered_id = -1;
     GLint u_glow_has_selection = -1;
@@ -827,7 +870,6 @@ struct GraphViewport::Impl {
     GLint u_backbone_px_to_ndc = -1;
     GLint u_backbone_viewport_px = -1;
     GLint u_backbone_color_mode = -1;
-    GLint u_backbone_structural_mask = -1;
     GLint u_backbone_has_selection = -1;
 
     GLint u_edge_camera_center = -1;
@@ -836,6 +878,10 @@ struct GraphViewport::Impl {
     GLint u_edge_viewport_px = -1;
 
     [[nodiscard]] float computeBaseScale(float vw, float vh) const noexcept {
+        if (view_mode == ViewMode::LocalEgo) {
+            // LocalEgo subgraph is bounded within [-1, +1] world units.
+            return 0.90f * std::min(vw, vh) * 0.5f;
+        }
         const float span_x = std::max(bounds_max_x - bounds_min_x, 1e-3f);
         const float span_y = std::max(bounds_max_y - bounds_min_y, 1e-3f);
         return 0.90f * std::min(vw / span_x, vh / span_y);
@@ -853,6 +899,48 @@ struct GraphViewport::Impl {
         return id < visible_mask.size() && visible_mask[id] != 0u;
     }
 
+    [[nodiscard]] bool passesAttributeFilters(
+        core::DocId id, const core::NodeMeta& meta) const noexcept {
+        if (!isClassAllowed(structural_mask, meta.structural_class)) {
+            return false;
+        }
+        if (category_filter >= 0 &&
+            static_cast<int>(meta.primary_category_id) != category_filter) {
+            return false;
+        }
+        if (!subset_mask.empty() && (id >= subset_mask.size() || subset_mask[id] == 0u)) {
+            return false;
+        }
+        return true;
+    }
+
+    void updateAnimTimerState() {
+        if (camera_anim_active || ego_spring_active) {
+            if (!anim_timer.isActive()) {
+                anim_timer.start();
+            }
+        } else {
+            if (anim_timer.isActive()) {
+                anim_timer.stop();
+            }
+        }
+    }
+
+    void rebuildSpatialIndex() {
+        if (store == nullptr || !store->isLoaded() || active_coords.empty()) {
+            spatial_index.clear();
+            spatial_index_dirty = false;
+            return;
+        }
+        if (view_mode == ViewMode::LocalEgo) {
+            spatial_index.build(active_coords, -1.0f, -1.0f, 1.0f, 1.0f);
+        } else {
+            spatial_index.build(
+                active_coords, bounds_min_x, bounds_min_y, bounds_max_x, bounds_max_y);
+        }
+        spatial_index_dirty = false;
+    }
+
     void rebuildVisibleMask() {
         if (store == nullptr || !store->isLoaded()) {
             visible_mask.clear();
@@ -861,10 +949,442 @@ struct GraphViewport::Impl {
         const auto& graph = store->graph();
         const std::size_t n = graph.nodeCount();
         visible_mask.resize(n);
+
+        bool vis_bits_changed = false;
+        const bool is_ego = (view_mode == ViewMode::LocalEgo);
+
         for (std::size_t i = 0u; i < n; ++i) {
-            const auto& meta = graph.meta(static_cast<core::DocId>(i));
-            visible_mask[i] = isClassAllowed(structural_mask, meta.structural_class) ? 1u : 0u;
+            const auto doc_id = static_cast<core::DocId>(i);
+            const auto& meta = graph.meta(doc_id);
+            bool vis = false;
+            if (is_ego) {
+                if (doc_id == selected_id && graph.validDoc(selected_id)) {
+                    vis = true;
+                } else if (i < ego_slot.size() && ego_slot[i] >= 0) {
+                    vis = passesAttributeFilters(doc_id, meta);
+                }
+            } else {
+                vis = passesAttributeFilters(doc_id, meta);
+            }
+
+            visible_mask[i] = vis ? 1u : 0u;
+            if (i < nodes_staging.size()) {
+                const std::uint32_t old_meta = nodes_staging[i].packed_meta;
+                const std::uint32_t next_meta =
+                    vis ? (old_meta | kVisibleBit) : (old_meta & ~kVisibleBit);
+                if (next_meta != old_meta) {
+                    nodes_staging[i].packed_meta = next_meta;
+                    vis_bits_changed = true;
+                }
+            }
         }
+
+        if (vis_bits_changed) {
+            nodes_gpu_dirty = true;
+            if (backbone_pairs.size() == backbone_staging.size() && !backbone_staging.empty()) {
+                for (std::size_t k = 0u; k < backbone_pairs.size(); ++k) {
+                    const auto [a, b] = backbone_pairs[k];
+                    if (a < nodes_staging.size() && b < nodes_staging.size()) {
+                        backbone_staging[k].meta0 = nodes_staging[a].packed_meta;
+                        backbone_staging[k].meta1 = nodes_staging[b].packed_meta;
+                    }
+                }
+                backbone_dirty = true;
+            }
+        }
+
+        if (hovered_id != core::kInvalidDocId && !isNodeVisible(hovered_id)) {
+            hovered_id = core::kInvalidDocId;
+            QToolTip::hideText();
+        }
+    }
+
+    void clearEgoSlotMarks() noexcept {
+        for (const core::DocId doc_id : ego_nodes) {
+            if (doc_id < ego_slot.size()) {
+                ego_slot[doc_id] = -1;
+            }
+        }
+        ego_nodes.clear();
+        ego_relations.clear();
+        ego_edges.clear();
+        ego_center_id = core::kInvalidDocId;
+    }
+
+    void applyRadialEgoPositions() {
+        if (ego_nodes.empty()) {
+            return;
+        }
+
+        std::vector<std::size_t> mutual_idx;
+        std::vector<std::size_t> outgoing_idx;
+        std::vector<std::size_t> incoming_idx;
+        mutual_idx.reserve(ego_nodes.size());
+        outgoing_idx.reserve(ego_nodes.size());
+        incoming_idx.reserve(ego_nodes.size());
+
+        for (std::size_t i = 0u; i < ego_nodes.size(); ++i) {
+            switch (ego_relations[i]) {
+                case EgoRelation::Center:
+                    break;
+                case EgoRelation::Mutual:
+                    mutual_idx.push_back(i);
+                    break;
+                case EgoRelation::Outgoing:
+                    outgoing_idx.push_back(i);
+                    break;
+                case EgoRelation::Incoming:
+                    incoming_idx.push_back(i);
+                    break;
+            }
+        }
+
+        auto assignPos = [&](std::size_t slot_idx, core::Vec2f p) {
+            const core::DocId doc_id = ego_nodes[slot_idx];
+            if (doc_id < active_coords.size()) {
+                active_coords[doc_id] = p;
+            }
+            if (doc_id < nodes_staging.size()) {
+                nodes_staging[doc_id].x = p.x;
+                nodes_staging[doc_id].y = p.y;
+            }
+        };
+
+        assignPos(0u, core::Vec2f{0.0f, 0.0f});
+
+        constexpr float kPi = std::numbers::pi_v<float>;
+        constexpr float kHalfArc = 0.40f * kPi;
+
+        if (!mutual_idx.empty()) {
+            const float step = (2.0f * kPi) / static_cast<float>(mutual_idx.size());
+            for (std::size_t k = 0u; k < mutual_idx.size(); ++k) {
+                const float angle = step * static_cast<float>(k);
+                assignPos(
+                    mutual_idx[k],
+                    core::Vec2f{kEgoMutualRadius * std::cos(angle),
+                                kEgoMutualRadius * std::sin(angle)});
+            }
+        }
+
+        if (outgoing_idx.size() == 1u) {
+            assignPos(outgoing_idx[0], core::Vec2f{kEgoDirectedRadius, 0.0f});
+        } else if (outgoing_idx.size() > 1u) {
+            const float denom = static_cast<float>(outgoing_idx.size() - 1u);
+            for (std::size_t k = 0u; k < outgoing_idx.size(); ++k) {
+                const float t = static_cast<float>(k) / denom;
+                const float angle = -kHalfArc + t * (2.0f * kHalfArc);
+                assignPos(
+                    outgoing_idx[k],
+                    core::Vec2f{kEgoDirectedRadius * std::cos(angle),
+                                kEgoDirectedRadius * std::sin(angle)});
+            }
+        }
+
+        if (incoming_idx.size() == 1u) {
+            assignPos(incoming_idx[0], core::Vec2f{-kEgoDirectedRadius, 0.0f});
+        } else if (incoming_idx.size() > 1u) {
+            const float denom = static_cast<float>(incoming_idx.size() - 1u);
+            for (std::size_t k = 0u; k < incoming_idx.size(); ++k) {
+                const float t = static_cast<float>(k) / denom;
+                const float angle = (kPi - kHalfArc) + t * (2.0f * kHalfArc);
+                assignPos(
+                    incoming_idx[k],
+                    core::Vec2f{kEgoDirectedRadius * std::cos(angle),
+                                kEgoDirectedRadius * std::sin(angle)});
+            }
+        }
+
+        nodes_gpu_dirty = true;
+    }
+
+    void rebuildEgoGraphAndLayout(bool reset_all_active_coords) {
+        const std::size_t n = (store != nullptr && store->isLoaded())
+                                  ? store->graph().nodeCount()
+                                  : active_coords.size();
+
+        if (reset_all_active_coords) {
+            // Park non-ego nodes outside the r <= 0.95 circle so SpatialIndex stays focused on [-1, 1].
+            active_coords.assign(n, core::Vec2f{-1.0f, -1.0f});
+            for (NodeInstanceGpu& inst : nodes_staging) {
+                inst.x = -1.0f;
+                inst.y = -1.0f;
+            }
+        } else {
+            for (const core::DocId doc_id : ego_nodes) {
+                if (doc_id < active_coords.size()) {
+                    active_coords[doc_id] = core::Vec2f{-1.0f, -1.0f};
+                }
+                if (doc_id < nodes_staging.size()) {
+                    nodes_staging[doc_id].x = -1.0f;
+                    nodes_staging[doc_id].y = -1.0f;
+                }
+            }
+        }
+
+        clearEgoSlotMarks();
+
+        center_x = 0.0f;
+        center_y = 0.0f;
+        zoom = 1.0f;
+        target_center_x = 0.0f;
+        target_center_y = 0.0f;
+        target_zoom = 1.0f;
+        camera_anim_active = false;
+        ego_spring_active = false;
+        ego_spring_steps_done = 0u;
+
+        if (store != nullptr && store->isLoaded() && store->graph().validDoc(selected_id)) {
+            const auto& graph = store->graph();
+            if (ego_slot.size() != n) {
+                ego_slot.assign(n, -1);
+            }
+
+            struct NeighborCand {
+                core::DocId doc_id = 0u;
+                EgoRelation rel = EgoRelation::Outgoing;
+                std::uint64_t total_deg = 0u;
+            };
+
+            const auto out_n = graph.outNeighbors(selected_id);
+            const auto in_n = graph.inNeighbors(selected_id);
+            std::vector<NeighborCand> candidates;
+            candidates.reserve(out_n.size() + in_n.size());
+
+            for (const core::DocId v : out_n) {
+                if (v == selected_id || !graph.validDoc(v)) {
+                    continue;
+                }
+                const bool mutual = graph.hasEdge(v, selected_id);
+                const auto& mv = graph.meta(v);
+                candidates.push_back(NeighborCand{
+                    v,
+                    mutual ? EgoRelation::Mutual : EgoRelation::Outgoing,
+                    static_cast<std::uint64_t>(mv.in_degree) + mv.out_degree,
+                });
+            }
+
+            for (const core::DocId u : in_n) {
+                if (u == selected_id || !graph.validDoc(u) || graph.hasEdge(selected_id, u)) {
+                    continue;
+                }
+                const auto& mu = graph.meta(u);
+                candidates.push_back(NeighborCand{
+                    u,
+                    EgoRelation::Incoming,
+                    static_cast<std::uint64_t>(mu.in_degree) + mu.out_degree,
+                });
+            }
+
+            auto rank_cmp = [](const NeighborCand& lhs, const NeighborCand& rhs) noexcept {
+                const bool lhs_mut = (lhs.rel == EgoRelation::Mutual);
+                const bool rhs_mut = (rhs.rel == EgoRelation::Mutual);
+                if (lhs_mut != rhs_mut) {
+                    return lhs_mut;
+                }
+                if (lhs.total_deg != rhs.total_deg) {
+                    return lhs.total_deg > rhs.total_deg;
+                }
+                return lhs.doc_id < rhs.doc_id;
+            };
+
+            const std::size_t keep = std::min<std::size_t>(candidates.size(), kMaxEgoNeighbors);
+            if (keep < candidates.size()) {
+                std::ranges::partial_sort(
+                    candidates.begin(),
+                    candidates.begin() + static_cast<std::ptrdiff_t>(keep),
+                    candidates.end(),
+                    rank_cmp);
+            } else {
+                std::ranges::sort(candidates, rank_cmp);
+            }
+
+            ego_center_id = selected_id;
+            ego_nodes.reserve(1u + keep);
+            ego_relations.reserve(1u + keep);
+
+            ego_nodes.push_back(selected_id);
+            ego_relations.push_back(EgoRelation::Center);
+            ego_slot[selected_id] = 0;
+
+            for (std::size_t idx = 0u; idx < keep; ++idx) {
+                const core::DocId nid = candidates[idx].doc_id;
+                ego_slot[nid] = static_cast<std::int16_t>(ego_nodes.size());
+                ego_nodes.push_back(nid);
+                ego_relations.push_back(candidates[idx].rel);
+            }
+
+            for (std::size_t u_idx = 0u; u_idx < ego_nodes.size(); ++u_idx) {
+                const core::DocId u = ego_nodes[u_idx];
+                for (const core::DocId v : graph.outNeighbors(u)) {
+                    if (v == u || v >= ego_slot.size()) {
+                        continue;
+                    }
+                    const std::int16_t v_slot = ego_slot[v];
+                    if (v_slot < 0) {
+                        continue;
+                    }
+                    ego_edges.push_back(EgoEdge{
+                        u,
+                        v,
+                        static_cast<std::uint16_t>(u_idx),
+                        static_cast<std::uint16_t>(v_slot),
+                        graph.hasEdge(v, u),
+                    });
+                }
+            }
+
+            applyRadialEgoPositions();
+            if (ego_spring_enabled && ego_nodes.size() > 1u) {
+                ego_spring_active = true;
+            }
+        }
+
+        rebuildVisibleMask();
+        rebuildSpatialIndex();
+        nodes_gpu_dirty = true;
+        edges_dirty = true;
+        updateAnimTimerState();
+    }
+
+    // Runs up to 4 damped Fruchterman-Reingold spring steps on the <= 151 ego vertices.
+    // Returns true if relaxation should continue on the next frame.
+    [[nodiscard]] bool stepEgoSpringBatch() {
+        const std::size_t k_count = ego_nodes.size();
+        if (k_count <= 1u || ego_spring_steps_done >= kMaxEgoSpringSteps) {
+            return false;
+        }
+
+        std::array<core::Vec2f, kMaxEgoNodes> pos{};
+        std::array<core::Vec2f, kMaxEgoNodes> disp{};
+        for (std::size_t i = 0u; i < k_count; ++i) {
+            const core::DocId doc_id = ego_nodes[i];
+            pos[i] = (doc_id < active_coords.size()) ? active_coords[doc_id] : core::Vec2f{};
+        }
+        pos[0] = core::Vec2f{0.0f, 0.0f};  // Center vertex stays pinned at the origin.
+
+        const float k = std::clamp(
+            0.85f * std::sqrt(2.83f / static_cast<float>(k_count)), 0.12f, 0.46f);
+        const float k_sq = k * k;
+        const float star_weight = 1.25f / std::sqrt(static_cast<float>(k_count));
+        constexpr float kCrossWeight = 0.45f;
+        constexpr float kRadialAnchorWeight = 0.25f;
+        constexpr float kDamping = 0.08f;
+
+        bool converged = false;
+        for (std::uint32_t sub = 0u;
+             sub < kEgoSpringStepsPerFrame && ego_spring_steps_done < kMaxEgoSpringSteps;
+             ++sub) {
+            disp.fill(core::Vec2f{0.0f, 0.0f});
+
+            for (std::size_t i = 0u; i < k_count; ++i) {
+                for (std::size_t j = i + 1u; j < k_count; ++j) {
+                    float dx = pos[i].x - pos[j].x;
+                    float dy = pos[i].y - pos[j].y;
+                    float dist_sq = dx * dx + dy * dy;
+                    if (dist_sq < 1e-8f) {
+                        const float ang = static_cast<float>(i * 37u + j * 13u) * 0.1f;
+                        dx = 1e-4f * std::cos(ang);
+                        dy = 1e-4f * std::sin(ang);
+                        dist_sq = 1e-8f;
+                    }
+                    const float safe_dist_sq = std::max(dist_sq, 1e-4f);
+                    const float rep = k_sq / safe_dist_sq;
+                    const float fx = dx * rep;
+                    const float fy = dy * rep;
+                    disp[i].x += fx;
+                    disp[i].y += fy;
+                    disp[j].x -= fx;
+                    disp[j].y -= fy;
+                }
+            }
+
+            for (const EgoEdge& edge : ego_edges) {
+                if (edge.u_slot >= k_count || edge.v_slot >= k_count) {
+                    continue;
+                }
+                const float dx = pos[edge.v_slot].x - pos[edge.u_slot].x;
+                const float dy = pos[edge.v_slot].y - pos[edge.u_slot].y;
+                const float dist = std::hypot(dx, dy);
+                if (dist <= 1e-6f) {
+                    continue;
+                }
+                const bool touches_center = (edge.u_slot == 0u || edge.v_slot == 0u);
+                float weight = touches_center ? star_weight : kCrossWeight;
+                if (edge.is_mutual) {
+                    weight *= 0.65f;
+                }
+                const float attr = weight * (dist / k);
+                const float fx = dx * attr;
+                const float fy = dy * attr;
+                disp[edge.u_slot].x += fx;
+                disp[edge.u_slot].y += fy;
+                disp[edge.v_slot].x -= fx;
+                disp[edge.v_slot].y -= fy;
+            }
+
+            for (std::size_t i = 1u; i < k_count; ++i) {
+                const float r = std::hypot(pos[i].x, pos[i].y);
+                if (r <= 1e-5f) {
+                    continue;
+                }
+                const float target_r = (ego_relations[i] == EgoRelation::Mutual)
+                                           ? kEgoMutualRadius
+                                           : kEgoDirectedRadius;
+                const float radial_pull = kRadialAnchorWeight * (target_r - r) / r;
+                disp[i].x += pos[i].x * radial_pull;
+                disp[i].y += pos[i].y * radial_pull;
+            }
+
+            const float progress =
+                static_cast<float>(ego_spring_steps_done) /
+                static_cast<float>(kMaxEgoSpringSteps);
+            const float cooling = std::max(0.0f, 1.0f - progress);
+            const float max_step = 0.035f * cooling * cooling;
+
+            float max_disp = 0.0f;
+            for (std::size_t i = 1u; i < k_count; ++i) {
+                float dx = disp[i].x * kDamping;
+                float dy = disp[i].y * kDamping;
+                const float step_len = std::hypot(dx, dy);
+                if (step_len > max_step && step_len > 1e-8f) {
+                    const float s = max_step / step_len;
+                    dx *= s;
+                    dy *= s;
+                }
+                float nx = pos[i].x + dx;
+                float ny = pos[i].y + dy;
+                const float r = std::hypot(nx, ny);
+                if (r > kEgoMaxRadius) {
+                    const float s = kEgoMaxRadius / r;
+                    nx *= s;
+                    ny *= s;
+                }
+                max_disp = std::max(max_disp, std::hypot(nx - pos[i].x, ny - pos[i].y));
+                pos[i] = core::Vec2f{nx, ny};
+            }
+
+            ++ego_spring_steps_done;
+            if (max_disp < kEgoConvergenceEps) {
+                converged = true;
+                break;
+            }
+        }
+
+        for (std::size_t i = 0u; i < k_count; ++i) {
+            const core::DocId doc_id = ego_nodes[i];
+            if (doc_id < active_coords.size()) {
+                active_coords[doc_id] = pos[i];
+            }
+            if (doc_id < nodes_staging.size()) {
+                nodes_staging[doc_id].x = pos[i].x;
+                nodes_staging[doc_id].y = pos[i].y;
+            }
+        }
+        nodes_gpu_dirty = true;
+        edges_dirty = true;
+        spatial_index_dirty = true;
+
+        return !converged && ego_spring_steps_done < kMaxEgoSpringSteps;
     }
 
     void refreshPathHighlightBits() {
@@ -891,7 +1411,7 @@ struct GraphViewport::Impl {
         }
 
         const auto& graph = store->graph();
-        const auto& coords = store->layout().coords;
+        const auto& coords = active_coords;
         const std::uint32_t n = graph.nodeCount();
         if (n == 0u || coords.size() != n) {
             return;
@@ -916,12 +1436,41 @@ struct GraphViewport::Impl {
             });
         };
 
-        // 1. Shortest path and race trail corridors always render clearly.
+        // 1. Shortest path and race trail corridors always render clearly when visible.
         for (std::size_t i = 1u; i < optimal_path.size(); ++i) {
             pushEdge(optimal_path[i - 1u], optimal_path[i], 3u, 3.0f, 0.96f);
         }
         for (std::size_t i = 1u; i < player_trail.size(); ++i) {
             pushEdge(player_trail[i - 1u], player_trail[i], 4u, 2.6f, 0.92f);
+        }
+
+        // In LocalEgo mode, render all ego star edges first, then cross-links between ego neighbors.
+        if (view_mode == ViewMode::LocalEgo) {
+            for (const EgoEdge& edge : ego_edges) {
+                if (edges_staging.size() >= kMaxTotalEdgesPerFrame) {
+                    break;
+                }
+                if (edge.u == selected_id) {
+                    const std::uint32_t etype = edge.is_mutual ? 2u : 0u;
+                    pushEdge(edge.u, edge.v, etype, edge.is_mutual ? 2.0f : 1.7f, 0.88f);
+                } else if (edge.v == selected_id && !edge.is_mutual) {
+                    pushEdge(edge.u, edge.v, 1u, 1.7f, 0.85f);
+                }
+            }
+            for (const EgoEdge& edge : ego_edges) {
+                if (edges_staging.size() >= kMaxTotalEdgesPerFrame) {
+                    break;
+                }
+                if (edge.u == selected_id || edge.v == selected_id) {
+                    continue;
+                }
+                if (edge.is_mutual && edge.u > edge.v) {
+                    continue;
+                }
+                const std::uint32_t etype = edge.is_mutual ? 2u : 0u;
+                pushEdge(edge.u, edge.v, etype, 1.05f, edge.is_mutual ? 0.34f : 0.22f);
+            }
+            return;
         }
 
         // 2. Selected node 1-hop neighborhood (Outgoing / Incoming / Mutual), capped.
@@ -1012,6 +1561,7 @@ struct GraphViewport::Impl {
 
     void rebuildBackboneAndTopHubs() {
         backbone_staging.clear();
+        backbone_pairs.clear();
         top_label_hubs.clear();
         if (store == nullptr || !store->isLoaded()) {
             backbone_dirty = true;
@@ -1110,7 +1660,9 @@ struct GraphViewport::Impl {
         });
 
         backbone_staging.reserve(heap.size());
+        backbone_pairs.reserve(heap.size());
         for (const BackboneCandidate& c : heap) {
+            backbone_pairs.emplace_back(c.a, c.b);
             backbone_staging.push_back(BackboneEdgeGpu{
                 coords[c.a].x,
                 coords[c.a].y,
@@ -1128,7 +1680,7 @@ struct GraphViewport::Impl {
             return;
         }
         const auto& graph = store->graph();
-        const auto& coords = store->layout().coords;
+        const auto& coords = active_coords;
         const std::uint32_t n = graph.nodeCount();
         if (n == 0u || coords.size() != n) {
             return;
@@ -1152,8 +1704,9 @@ struct GraphViewport::Impl {
             core::DocId doc_id = core::kInvalidDocId;
             bool is_priority = false;
         };
+        const auto& pool = (view_mode == ViewMode::LocalEgo) ? ego_nodes : top_label_hubs;
         std::vector<LabelCandidate> candidates;
-        candidates.reserve(top_label_hubs.size() + 2u);
+        candidates.reserve(pool.size() + 2u);
 
         if (graph.validDoc(selected_id) && isNodeVisible(selected_id)) {
             candidates.push_back({selected_id, true});
@@ -1161,11 +1714,11 @@ struct GraphViewport::Impl {
         if (graph.validDoc(hovered_id) && hovered_id != selected_id && isNodeVisible(hovered_id)) {
             candidates.push_back({hovered_id, true});
         }
-        for (const core::DocId hub_id : top_label_hubs) {
-            if (hub_id == selected_id || hub_id == hovered_id || !isNodeVisible(hub_id)) {
+        for (const core::DocId cand_id : pool) {
+            if (cand_id == selected_id || cand_id == hovered_id || !isNodeVisible(cand_id)) {
                 continue;
             }
-            candidates.push_back({hub_id, false});
+            candidates.push_back({cand_id, false});
         }
 
         struct PlacedLabel {
@@ -1482,30 +2035,44 @@ GraphViewport::GraphViewport(QWidget* parent)
         const float vw = static_cast<float>(std::max(width(), 1));
         const float vh = static_cast<float>(std::max(height(), 1));
 
-        impl_->center_x += (impl_->target_center_x - impl_->center_x) * kLerpAlpha;
-        impl_->center_y += (impl_->target_center_y - impl_->center_y) * kLerpAlpha;
+        if (impl_->camera_anim_active) {
+            impl_->center_x += (impl_->target_center_x - impl_->center_x) * kLerpAlpha;
+            impl_->center_y += (impl_->target_center_y - impl_->center_y) * kLerpAlpha;
 
-        const float log_cur = std::log(std::max(impl_->zoom, kMinZoom));
-        const float log_tgt = std::log(std::max(impl_->target_zoom, kMinZoom));
-        impl_->zoom = std::exp(log_cur + (log_tgt - log_cur) * kLerpAlpha);
+            const float log_cur = std::log(std::max(impl_->zoom, kMinZoom));
+            const float log_tgt = std::log(std::max(impl_->target_zoom, kMinZoom));
+            impl_->zoom = std::exp(log_cur + (log_tgt - log_cur) * kLerpAlpha);
 
-        const float scale = std::max(impl_->zoom * impl_->computeBaseScale(vw, vh), 1e-5f);
-        const float px_delta = std::hypot(
-            (impl_->target_center_x - impl_->center_x) * scale,
-            (impl_->target_center_y - impl_->center_y) * scale);
-        const float zoom_rel =
-            std::abs(impl_->target_zoom - impl_->zoom) / std::max(impl_->target_zoom, 1e-4f);
+            const float scale = std::max(impl_->zoom * impl_->computeBaseScale(vw, vh), 1e-5f);
+            const float px_delta = std::hypot(
+                (impl_->target_center_x - impl_->center_x) * scale,
+                (impl_->target_center_y - impl_->center_y) * scale);
+            const float zoom_rel =
+                std::abs(impl_->target_zoom - impl_->zoom) / std::max(impl_->target_zoom, 1e-4f);
 
-        if (px_delta < 0.25f && zoom_rel < 0.002f) {
-            impl_->center_x = impl_->target_center_x;
-            impl_->center_y = impl_->target_center_y;
-            impl_->zoom = impl_->target_zoom;
-            impl_->anim_timer.stop();
+            if (px_delta < 0.25f && zoom_rel < 0.002f) {
+                impl_->center_x = impl_->target_center_x;
+                impl_->center_y = impl_->target_center_y;
+                impl_->zoom = impl_->target_zoom;
+                impl_->camera_anim_active = false;
+            }
+
+            if (impl_->view_mode == ViewMode::GlobalMap &&
+                impl_->zoom >= kLocalEdgeZoomThreshold) {
+                impl_->edges_dirty = true;
+            }
         }
 
-        if (impl_->zoom >= kLocalEdgeZoomThreshold) {
-            impl_->edges_dirty = true;
+        if (impl_->ego_spring_active) {
+            if (impl_->view_mode != ViewMode::LocalEgo || !impl_->ego_spring_enabled) {
+                impl_->ego_spring_active = false;
+            } else if (!impl_->stepEgoSpringBatch()) {
+                impl_->ego_spring_active = false;
+                impl_->rebuildSpatialIndex();
+            }
         }
+
+        impl_->updateAnimTimerState();
         update();
     });
 }
@@ -1519,25 +2086,42 @@ GraphViewport::~GraphViewport() {
 }
 
 void GraphViewport::setDataset(const storage::MappedGraphStore* store) {
-    impl_->anim_timer.stop();
+    impl_->camera_anim_active = false;
+    impl_->ego_spring_active = false;
+    impl_->ego_spring_steps_done = 0u;
+    impl_->updateAnimTimerState();
+
     impl_->store = store;
     impl_->selected_id = core::kInvalidDocId;
     impl_->hovered_id = core::kInvalidDocId;
     impl_->optimal_path.clear();
     impl_->player_trail.clear();
+    impl_->subset_mask.clear();
+    impl_->ego_nodes.clear();
+    impl_->ego_relations.clear();
+    impl_->ego_slot.clear();
+    impl_->ego_edges.clear();
+    impl_->ego_center_id = core::kInvalidDocId;
     impl_->edges_staging.clear();
+    impl_->spatial_index.clear();
+    impl_->spatial_index_dirty = false;
 
     if (store == nullptr || !store->isLoaded()) {
-        impl_->spatial_index.clear();
+        impl_->active_coords.clear();
         impl_->visible_mask.clear();
         impl_->nodes_staging.clear();
         impl_->hop_distances.clear();
         impl_->backbone_staging.clear();
+        impl_->backbone_pairs.clear();
         impl_->top_label_hubs.clear();
         impl_->bounds_min_x = -1.5f;
         impl_->bounds_min_y = -1.5f;
         impl_->bounds_max_x = 1.5f;
         impl_->bounds_max_y = 1.5f;
+        impl_->bookmarked_global_center_x = 0.0f;
+        impl_->bookmarked_global_center_y = 0.0f;
+        impl_->bookmarked_global_zoom = 1.0f;
+        impl_->has_global_bookmark = false;
         impl_->nodes_gpu_dirty = true;
         impl_->hops_gpu_dirty = true;
         impl_->backbone_dirty = true;
@@ -1549,13 +2133,6 @@ void GraphViewport::setDataset(const storage::MappedGraphStore* store) {
     const auto& graph = store->graph();
     const auto& layout = store->layout();
     const std::uint32_t n = graph.nodeCount();
-
-    impl_->spatial_index.build(
-        layout.coords,
-        layout.bounds_min_x,
-        layout.bounds_min_y,
-        layout.bounds_max_x,
-        layout.bounds_max_y);
 
     float min_x = std::numeric_limits<float>::max();
     float min_y = std::numeric_limits<float>::max();
@@ -1586,6 +2163,11 @@ void GraphViewport::setDataset(const storage::MappedGraphStore* store) {
         impl_->bounds_max_y = 1.5f;
     }
 
+    impl_->bookmarked_global_center_x = 0.5f * (impl_->bounds_min_x + impl_->bounds_max_x);
+    impl_->bookmarked_global_center_y = 0.5f * (impl_->bounds_min_y + impl_->bounds_max_y);
+    impl_->bookmarked_global_zoom = 1.0f;
+    impl_->has_global_bookmark = true;
+
     float max_log_deg = 1e-4f;
     for (std::uint32_t i = 0u; i < n; ++i) {
         const auto& meta = graph.meta(i);
@@ -1609,19 +2191,26 @@ void GraphViewport::setDataset(const storage::MappedGraphStore* store) {
     }
 
     impl_->hop_distances.assign(n, 255u);
-    impl_->rebuildVisibleMask();
+    impl_->ego_slot.assign(n, -1);
     impl_->rebuildBackboneAndTopHubs();
+
+    if (impl_->view_mode == ViewMode::LocalEgo) {
+        impl_->rebuildEgoGraphAndLayout(true);
+    } else {
+        impl_->active_coords.assign(layout.coords.begin(), layout.coords.end());
+        impl_->center_x = impl_->bookmarked_global_center_x;
+        impl_->center_y = impl_->bookmarked_global_center_y;
+        impl_->zoom = 1.0f;
+        impl_->target_center_x = impl_->center_x;
+        impl_->target_center_y = impl_->center_y;
+        impl_->target_zoom = 1.0f;
+        impl_->rebuildVisibleMask();
+        impl_->rebuildSpatialIndex();
+    }
+
     impl_->nodes_gpu_dirty = true;
     impl_->hops_gpu_dirty = true;
     impl_->edges_dirty = true;
-
-    impl_->center_x = 0.5f * (impl_->bounds_min_x + impl_->bounds_max_x);
-    impl_->center_y = 0.5f * (impl_->bounds_min_y + impl_->bounds_max_y);
-    impl_->zoom = 1.0f;
-    impl_->target_center_x = impl_->center_x;
-    impl_->target_center_y = impl_->center_y;
-    impl_->target_zoom = 1.0f;
-
     update();
 }
 
@@ -1648,6 +2237,86 @@ void GraphViewport::setNodeSizingMode(NodeSizingMode mode) {
     update();
 }
 
+void GraphViewport::setViewMode(ViewMode mode) {
+    if (impl_->view_mode == mode) {
+        return;
+    }
+
+    impl_->hovered_id = core::kInvalidDocId;
+    QToolTip::hideText();
+
+    if (mode == ViewMode::LocalEgo) {
+        impl_->bookmarked_global_center_x = impl_->center_x;
+        impl_->bookmarked_global_center_y = impl_->center_y;
+        impl_->bookmarked_global_zoom = impl_->zoom;
+        impl_->has_global_bookmark = true;
+
+        impl_->view_mode = ViewMode::LocalEgo;
+        impl_->rebuildEgoGraphAndLayout(true);
+        update();
+        return;
+    }
+
+    impl_->ego_spring_active = false;
+    impl_->camera_anim_active = false;
+    impl_->view_mode = ViewMode::GlobalMap;
+    impl_->clearEgoSlotMarks();
+
+    if (impl_->store != nullptr && impl_->store->isLoaded()) {
+        const auto& layout_coords = impl_->store->layout().coords;
+        impl_->active_coords.assign(layout_coords.begin(), layout_coords.end());
+        const std::size_t sync_n =
+            std::min(impl_->nodes_staging.size(), impl_->active_coords.size());
+        for (std::size_t i = 0u; i < sync_n; ++i) {
+            impl_->nodes_staging[i].x = impl_->active_coords[i].x;
+            impl_->nodes_staging[i].y = impl_->active_coords[i].y;
+        }
+        impl_->nodes_gpu_dirty = true;
+    }
+
+    if (impl_->has_global_bookmark) {
+        impl_->center_x = impl_->bookmarked_global_center_x;
+        impl_->center_y = impl_->bookmarked_global_center_y;
+        impl_->zoom = impl_->bookmarked_global_zoom;
+    } else {
+        impl_->center_x = 0.5f * (impl_->bounds_min_x + impl_->bounds_max_x);
+        impl_->center_y = 0.5f * (impl_->bounds_min_y + impl_->bounds_max_y);
+        impl_->zoom = 1.0f;
+    }
+    impl_->target_center_x = impl_->center_x;
+    impl_->target_center_y = impl_->center_y;
+    impl_->target_zoom = impl_->zoom;
+
+    impl_->rebuildVisibleMask();
+    impl_->rebuildSpatialIndex();
+    impl_->edges_dirty = true;
+    impl_->updateAnimTimerState();
+    update();
+}
+
+void GraphViewport::setEgoSpringEnabled(bool enabled) {
+    if (impl_->ego_spring_enabled == enabled) {
+        return;
+    }
+    impl_->ego_spring_enabled = enabled;
+
+    if (impl_->view_mode == ViewMode::LocalEgo && impl_->store != nullptr &&
+        impl_->store->isLoaded()) {
+        if (!enabled) {
+            impl_->ego_spring_active = false;
+            impl_->ego_spring_steps_done = 0u;
+            impl_->applyRadialEgoPositions();
+            impl_->rebuildSpatialIndex();
+            impl_->edges_dirty = true;
+        } else {
+            impl_->ego_spring_steps_done = 0u;
+            impl_->ego_spring_active = (impl_->ego_nodes.size() > 1u);
+        }
+        impl_->updateAnimTimerState();
+        update();
+    }
+}
+
 void GraphViewport::setStructuralClassMask(std::uint8_t bitmask) {
     const std::uint8_t masked = static_cast<std::uint8_t>(bitmask & 0x7Fu);
     if (impl_->structural_mask == masked) {
@@ -1659,11 +2328,86 @@ void GraphViewport::setStructuralClassMask(std::uint8_t bitmask) {
     update();
 }
 
+void GraphViewport::setCategoryFilter(int primary_category_id) {
+    const int normalized = (primary_category_id < 0) ? -1 : primary_category_id;
+    if (impl_->category_filter == normalized) {
+        return;
+    }
+    impl_->category_filter = normalized;
+    impl_->rebuildVisibleMask();
+    impl_->edges_dirty = true;
+    update();
+}
+
+void GraphViewport::setHighlightSubset(std::span<const core::DocId> subset) {
+    if (subset.empty()) {
+        if (impl_->subset_mask.empty()) {
+            return;
+        }
+        impl_->subset_mask.clear();
+    } else if (impl_->store != nullptr && impl_->store->isLoaded()) {
+        const std::size_t n = impl_->store->graph().nodeCount();
+        std::vector<std::uint8_t> next_mask(n, 0u);
+        for (const core::DocId id : subset) {
+            if (id < n) {
+                next_mask[id] = 1u;
+            }
+        }
+        if (next_mask == impl_->subset_mask) {
+            return;
+        }
+        impl_->subset_mask = std::move(next_mask);
+    } else {
+        impl_->subset_mask.clear();
+        return;
+    }
+
+    impl_->rebuildVisibleMask();
+    impl_->edges_dirty = true;
+    update();
+}
+
+void GraphViewport::setInteractionLocked(bool locked) {
+    if (impl_->interaction_locked == locked) {
+        return;
+    }
+    impl_->interaction_locked = locked;
+    if (locked) {
+        if (impl_->hovered_id != core::kInvalidDocId) {
+            impl_->hovered_id = core::kInvalidDocId;
+            update();
+        }
+        QToolTip::hideText();
+    }
+}
+
 void GraphViewport::setSelectedNode(core::DocId doc_id, bool animate_focus) {
     if (impl_->store == nullptr || !impl_->store->isLoaded() ||
         !impl_->store->graph().validDoc(doc_id)) {
         impl_->selected_id = core::kInvalidDocId;
+        if (impl_->view_mode == ViewMode::LocalEgo) {
+            impl_->rebuildEgoGraphAndLayout(false);
+        }
         impl_->edges_dirty = true;
+        update();
+        return;
+    }
+
+    if (impl_->view_mode == ViewMode::LocalEgo) {
+        if (impl_->ego_center_id != doc_id) {
+            impl_->selected_id = doc_id;
+            impl_->rebuildEgoGraphAndLayout(false);
+            update();
+            return;
+        }
+        impl_->selected_id = doc_id;
+        if (animate_focus) {
+            impl_->target_center_x = 0.0f;
+            impl_->target_center_y = 0.0f;
+            impl_->target_zoom = 1.0f;
+            impl_->camera_anim_active = true;
+            impl_->updateAnimTimerState();
+        }
         update();
         return;
     }
@@ -1671,18 +2415,14 @@ void GraphViewport::setSelectedNode(core::DocId doc_id, bool animate_focus) {
     impl_->selected_id = doc_id;
     impl_->edges_dirty = true;
 
-    if (animate_focus) {
-        const auto& coords = impl_->store->layout().coords;
-        if (doc_id < coords.size()) {
-            const core::Vec2f& pos = coords[doc_id];
-            if (std::isfinite(pos.x) && std::isfinite(pos.y)) {
-                impl_->target_center_x = pos.x;
-                impl_->target_center_y = pos.y;
-                impl_->target_zoom = std::max(impl_->zoom, kFocusMinZoom);
-                if (!impl_->anim_timer.isActive()) {
-                    impl_->anim_timer.start();
-                }
-            }
+    if (animate_focus && doc_id < impl_->active_coords.size()) {
+        const core::Vec2f& pos = impl_->active_coords[doc_id];
+        if (std::isfinite(pos.x) && std::isfinite(pos.y)) {
+            impl_->target_center_x = pos.x;
+            impl_->target_center_y = pos.y;
+            impl_->target_zoom = std::max(impl_->zoom, kFocusMinZoom);
+            impl_->camera_anim_active = true;
+            impl_->updateAnimTimerState();
         }
     }
 
@@ -1728,23 +2468,28 @@ void GraphViewport::setLabelFontFamily(const QString& family) {
 }
 
 void GraphViewport::resetView() {
-    impl_->target_center_x = 0.5f * (impl_->bounds_min_x + impl_->bounds_max_x);
-    impl_->target_center_y = 0.5f * (impl_->bounds_min_y + impl_->bounds_max_y);
+    if (impl_->view_mode == ViewMode::LocalEgo) {
+        impl_->target_center_x = 0.0f;
+        impl_->target_center_y = 0.0f;
+    } else {
+        impl_->target_center_x = 0.5f * (impl_->bounds_min_x + impl_->bounds_max_x);
+        impl_->target_center_y = 0.5f * (impl_->bounds_min_y + impl_->bounds_max_y);
+    }
     impl_->target_zoom = 1.0f;
 
     if (!isVisible()) {
         impl_->center_x = impl_->target_center_x;
         impl_->center_y = impl_->target_center_y;
         impl_->zoom = impl_->target_zoom;
-        impl_->anim_timer.stop();
+        impl_->camera_anim_active = false;
+        impl_->updateAnimTimerState();
         impl_->edges_dirty = true;
         update();
         return;
     }
 
-    if (!impl_->anim_timer.isActive()) {
-        impl_->anim_timer.start();
-    }
+    impl_->camera_anim_active = true;
+    impl_->updateAnimTimerState();
 }
 
 ColorMode GraphViewport::colorMode() const noexcept {
@@ -1755,8 +2500,24 @@ NodeSizingMode GraphViewport::nodeSizingMode() const noexcept {
     return impl_->sizing_mode;
 }
 
+ViewMode GraphViewport::viewMode() const noexcept {
+    return impl_->view_mode;
+}
+
+bool GraphViewport::egoSpringEnabled() const noexcept {
+    return impl_->ego_spring_enabled;
+}
+
 std::uint8_t GraphViewport::structuralClassMask() const noexcept {
     return impl_->structural_mask;
+}
+
+int GraphViewport::categoryFilter() const noexcept {
+    return impl_->category_filter;
+}
+
+bool GraphViewport::interactionLocked() const noexcept {
+    return impl_->interaction_locked;
 }
 
 core::DocId GraphViewport::selectedNode() const noexcept {
@@ -1783,8 +2544,6 @@ void GraphViewport::initializeGL() {
         impl_->u_node_zoom = glGetUniformLocation(impl_->node_program, "u_zoom");
         impl_->u_node_color_mode = glGetUniformLocation(impl_->node_program, "u_color_mode");
         impl_->u_node_sizing_mode = glGetUniformLocation(impl_->node_program, "u_sizing_mode");
-        impl_->u_node_structural_mask =
-            glGetUniformLocation(impl_->node_program, "u_structural_mask");
         impl_->u_node_selected_id = glGetUniformLocation(impl_->node_program, "u_selected_id");
         impl_->u_node_hovered_id = glGetUniformLocation(impl_->node_program, "u_hovered_id");
         impl_->u_node_has_selection = glGetUniformLocation(impl_->node_program, "u_has_selection");
@@ -1797,8 +2556,6 @@ void GraphViewport::initializeGL() {
         impl_->u_glow_zoom = glGetUniformLocation(impl_->glow_program, "u_zoom");
         impl_->u_glow_color_mode = glGetUniformLocation(impl_->glow_program, "u_color_mode");
         impl_->u_glow_sizing_mode = glGetUniformLocation(impl_->glow_program, "u_sizing_mode");
-        impl_->u_glow_structural_mask =
-            glGetUniformLocation(impl_->glow_program, "u_structural_mask");
         impl_->u_glow_selected_id = glGetUniformLocation(impl_->glow_program, "u_selected_id");
         impl_->u_glow_hovered_id = glGetUniformLocation(impl_->glow_program, "u_hovered_id");
         impl_->u_glow_has_selection = glGetUniformLocation(impl_->glow_program, "u_has_selection");
@@ -1814,8 +2571,6 @@ void GraphViewport::initializeGL() {
             glGetUniformLocation(impl_->backbone_program, "u_viewport_px");
         impl_->u_backbone_color_mode =
             glGetUniformLocation(impl_->backbone_program, "u_color_mode");
-        impl_->u_backbone_structural_mask =
-            glGetUniformLocation(impl_->backbone_program, "u_structural_mask");
         impl_->u_backbone_has_selection =
             glGetUniformLocation(impl_->backbone_program, "u_has_selection");
     }
@@ -2021,7 +2776,7 @@ void GraphViewport::resizeGL(int w, int h) {
     const auto fb_w = static_cast<GLsizei>(std::max(1.0, std::round(static_cast<double>(w) * dpr)));
     const auto fb_h = static_cast<GLsizei>(std::max(1.0, std::round(static_cast<double>(h) * dpr)));
     glViewport(0, 0, fb_w, fb_h);
-    if (impl_->zoom >= kLocalEdgeZoomThreshold) {
+    if (impl_->view_mode == ViewMode::GlobalMap && impl_->zoom >= kLocalEdgeZoomThreshold) {
         impl_->edges_dirty = true;
     }
 }
@@ -2072,23 +2827,22 @@ void GraphViewport::paintGL() {
     const float px_to_ndc_y = 2.0f / vh;
     const GLuint has_sel = (impl_->selected_id != core::kInvalidDocId) ? 1u : 0u;
 
-    // Pass 0: Static structural backbone filaments behind edges and nodes.
-    if (impl_->backbone_program != 0u && impl_->backbone_gpu_count > 0) {
+    // Pass 0: Static structural backbone filaments (skipped in LocalEgo for neighborhood clarity).
+    if (impl_->view_mode == ViewMode::GlobalMap && impl_->backbone_program != 0u &&
+        impl_->backbone_gpu_count > 0) {
         glUseProgram(impl_->backbone_program);
         glUniform2f(impl_->u_backbone_camera_center, impl_->center_x, impl_->center_y);
         glUniform2f(impl_->u_backbone_world_to_ndc, w_to_ndc_x, w_to_ndc_y);
         glUniform2f(impl_->u_backbone_px_to_ndc, px_to_ndc_x, px_to_ndc_y);
         glUniform2f(impl_->u_backbone_viewport_px, vw, vh);
         glUniform1ui(impl_->u_backbone_color_mode, static_cast<GLuint>(impl_->color_mode));
-        glUniform1ui(
-            impl_->u_backbone_structural_mask, static_cast<GLuint>(impl_->structural_mask));
         glUniform1ui(impl_->u_backbone_has_selection, has_sel);
 
         glBindVertexArray(impl_->backbone_vao);
         glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, impl_->backbone_gpu_count);
     }
 
-    // Pass 1: Dynamic edges (selected 1-hop, path/race corridors, or local cluster at zoom >= 8x).
+    // Pass 1: Dynamic edges (ego cluster, selected 1-hop, path/race, or local cluster at zoom >= 8x).
     if (impl_->edge_program != 0u && impl_->edge_gpu_count > 0) {
         glUseProgram(impl_->edge_program);
         glUniform2f(impl_->u_edge_camera_center, impl_->center_x, impl_->center_y);
@@ -2111,7 +2865,6 @@ void GraphViewport::paintGL() {
         glUniform1f(impl_->u_glow_zoom, impl_->zoom);
         glUniform1ui(impl_->u_glow_color_mode, static_cast<GLuint>(impl_->color_mode));
         glUniform1ui(impl_->u_glow_sizing_mode, static_cast<GLuint>(impl_->sizing_mode));
-        glUniform1ui(impl_->u_glow_structural_mask, static_cast<GLuint>(impl_->structural_mask));
         glUniform1ui(impl_->u_glow_selected_id, static_cast<GLuint>(impl_->selected_id));
         glUniform1ui(impl_->u_glow_hovered_id, static_cast<GLuint>(impl_->hovered_id));
         glUniform1ui(impl_->u_glow_has_selection, has_sel);
@@ -2130,7 +2883,6 @@ void GraphViewport::paintGL() {
         glUniform1f(impl_->u_node_zoom, impl_->zoom);
         glUniform1ui(impl_->u_node_color_mode, static_cast<GLuint>(impl_->color_mode));
         glUniform1ui(impl_->u_node_sizing_mode, static_cast<GLuint>(impl_->sizing_mode));
-        glUniform1ui(impl_->u_node_structural_mask, static_cast<GLuint>(impl_->structural_mask));
         glUniform1ui(impl_->u_node_selected_id, static_cast<GLuint>(impl_->selected_id));
         glUniform1ui(impl_->u_node_hovered_id, static_cast<GLuint>(impl_->hovered_id));
         glUniform1ui(impl_->u_node_has_selection, has_sel);
@@ -2177,7 +2929,8 @@ void GraphViewport::mouseMoveEvent(QMouseEvent* event) {
             event->position().y() - impl_->press_pos.y()));
 
         if (drag_dist >= kClickMaxDragPx) {
-            impl_->anim_timer.stop();
+            impl_->camera_anim_active = false;
+            impl_->updateAnimTimerState();
             const float dx = static_cast<float>(event->position().x() - impl_->last_mouse_pos.x());
             const float dy = static_cast<float>(event->position().y() - impl_->last_mouse_pos.y());
 
@@ -2187,7 +2940,8 @@ void GraphViewport::mouseMoveEvent(QMouseEvent* event) {
             impl_->target_center_y = impl_->center_y;
             impl_->target_zoom = impl_->zoom;
 
-            if (impl_->zoom >= kLocalEdgeZoomThreshold) {
+            if (impl_->view_mode == ViewMode::GlobalMap &&
+                impl_->zoom >= kLocalEdgeZoomThreshold) {
                 impl_->edges_dirty = true;
             }
             QToolTip::hideText();
@@ -2198,7 +2952,30 @@ void GraphViewport::mouseMoveEvent(QMouseEvent* event) {
         return;
     }
 
-    if (impl_->store == nullptr || !impl_->store->isLoaded() || impl_->spatial_index.isEmpty()) {
+    if (impl_->interaction_locked) {
+        if (impl_->hovered_id != core::kInvalidDocId) {
+            impl_->hovered_id = core::kInvalidDocId;
+            update();
+        }
+        QToolTip::hideText();
+        QOpenGLWidget::mouseMoveEvent(event);
+        return;
+    }
+
+    if (impl_->store == nullptr || !impl_->store->isLoaded()) {
+        if (impl_->hovered_id != core::kInvalidDocId) {
+            impl_->hovered_id = core::kInvalidDocId;
+            QToolTip::hideText();
+            update();
+        }
+        QOpenGLWidget::mouseMoveEvent(event);
+        return;
+    }
+
+    if (impl_->spatial_index_dirty) {
+        impl_->rebuildSpatialIndex();
+    }
+    if (impl_->spatial_index.isEmpty()) {
         if (impl_->hovered_id != core::kInvalidDocId) {
             impl_->hovered_id = core::kInvalidDocId;
             QToolTip::hideText();
@@ -2253,22 +3030,36 @@ void GraphViewport::mouseReleaseEvent(QMouseEvent* event) {
             event->position().x() - impl_->press_pos.x(),
             event->position().y() - impl_->press_pos.y()));
 
-        if (drag_dist < kClickMaxDragPx && impl_->store != nullptr &&
-            impl_->store->isLoaded() && !impl_->spatial_index.isEmpty()) {
-            const float vw = static_cast<float>(std::max(width(), 1));
-            const float vh = static_cast<float>(std::max(height(), 1));
-            const float scale = std::max(impl_->zoom * impl_->computeBaseScale(vw, vh), 1e-5f);
-            const core::Vec2f world_pos = impl_->screenToWorld(
-                event->position(), impl_->center_x, impl_->center_y, impl_->zoom, vw, vh);
-            const float max_world_r = std::max(kPickRadiusPx / scale, 1e-5f);
+        if (!impl_->interaction_locked && drag_dist < kClickMaxDragPx &&
+            impl_->store != nullptr && impl_->store->isLoaded()) {
+            if (impl_->spatial_index_dirty) {
+                impl_->rebuildSpatialIndex();
+            }
+            if (!impl_->spatial_index.isEmpty()) {
+                const float vw = static_cast<float>(std::max(width(), 1));
+                const float vh = static_cast<float>(std::max(height(), 1));
+                const float scale = std::max(impl_->zoom * impl_->computeBaseScale(vw, vh), 1e-5f);
+                const core::Vec2f world_pos = impl_->screenToWorld(
+                    event->position(), impl_->center_x, impl_->center_y, impl_->zoom, vw, vh);
+                const float max_world_r = std::max(kPickRadiusPx / scale, 1e-5f);
 
-            if (const auto picked =
-                    impl_->spatial_index.pickNearest(world_pos, max_world_r, impl_->visible_mask);
-                picked.has_value()) {
-                impl_->selected_id = *picked;
-                impl_->edges_dirty = true;
-                update();
-                emit nodeSelected(static_cast<std::uint32_t>(*picked));
+                if (const auto picked =
+                        impl_->spatial_index.pickNearest(world_pos, max_world_r, impl_->visible_mask);
+                    picked.has_value()) {
+                    const core::DocId picked_id = *picked;
+                    if (impl_->view_mode == ViewMode::LocalEgo) {
+                        if (picked_id != impl_->selected_id || impl_->ego_center_id != picked_id) {
+                            impl_->selected_id = picked_id;
+                            impl_->rebuildEgoGraphAndLayout(false);
+                            update();
+                        }
+                    } else {
+                        impl_->selected_id = picked_id;
+                        impl_->edges_dirty = true;
+                        update();
+                    }
+                    emit nodeSelected(static_cast<std::uint32_t>(picked_id));
+                }
             }
         }
     }
@@ -2300,9 +3091,8 @@ void GraphViewport::wheelEvent(QWheelEvent* event) {
     impl_->target_center_x = anchor.x - (static_cast<float>(cursor.x()) - 0.5f * vw) / next_scale;
     impl_->target_center_y = anchor.y + (static_cast<float>(cursor.y()) - 0.5f * vh) / next_scale;
 
-    if (!impl_->anim_timer.isActive()) {
-        impl_->anim_timer.start();
-    }
+    impl_->camera_anim_active = true;
+    impl_->updateAnimTimerState();
     event->accept();
 }
 

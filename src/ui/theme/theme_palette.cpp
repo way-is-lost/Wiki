@@ -422,6 +422,63 @@ QTreeView::item:selected {
     color: {{text_primary}};
 }
 
+QTableView {
+    background-color: {{panel_bg}};
+    color: {{text_primary}};
+    border: 1px solid {{border}};
+    border-radius: 5px;
+    gridline-color: {{subtle_divider}};
+    alternate-background-color: {{window_bg}};
+    selection-background-color: {{selection_bg}};
+    selection-color: {{text_primary}};
+    outline: 0;
+}
+
+QTableView::item {
+    padding: 3px 6px;
+}
+
+QTableView::item:hover {
+    background-color: {{hover_bg}};
+}
+
+QTableCornerButton::section {
+    background-color: {{elevated_bg}};
+    border: none;
+    border-bottom: 1px solid {{border}};
+    border-right: 1px solid {{border}};
+}
+
+QTabWidget::pane {
+    border: 1px solid {{border}};
+    border-radius: 5px;
+    background-color: {{panel_bg}};
+    top: -1px;
+}
+
+QTabBar::tab {
+    background-color: {{window_bg}};
+    color: {{text_secondary}};
+    border: 1px solid {{border}};
+    border-bottom: none;
+    border-top-left-radius: 5px;
+    border-top-right-radius: 5px;
+    padding: 5px 10px;
+    margin-right: 2px;
+}
+
+QTabBar::tab:hover {
+    background-color: {{hover_bg}};
+    color: {{text_primary}};
+}
+
+QTabBar::tab:selected {
+    background-color: {{panel_bg}};
+    color: {{text_primary}};
+    border-bottom: 2px solid {{accent}};
+    font-weight: 600;
+}
+
 QHeaderView::section {
     background-color: {{elevated_bg}};
     color: {{text_secondary}};

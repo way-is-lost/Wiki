@@ -35,6 +35,7 @@ endif()
 FetchContent_Declare(
     sqlite3_amalgamation
     URL https://sqlite.org/2025/sqlite-amalgamation-3500400.zip
+    URL_HASH SHA256=1D3049DD0F830A025A53105FC79FD2AB9431AEA99E137809D064D8EE8356B032
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
 )
 FetchContent_MakeAvailable(sqlite3_amalgamation)
@@ -82,6 +83,7 @@ endif()
 FetchContent_Declare(
     bzip2_src
     URL https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz
+    URL_HASH SHA256=AB5A03176EE106D3F0FA90E381DA478DDAE405918153CCA248E682CD0C4A2269
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
 )
 FetchContent_MakeAvailable(bzip2_src)
@@ -285,9 +287,43 @@ if(TARGET wiki_storage AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/etl/main.cpp"
 endif()
 
 # ---------------------------------------------------------------------------
-# Desktop Runtime Executable
+# Desktop UI Components & Runtime Executable
 # ---------------------------------------------------------------------------
-if(TARGET wiki_storage AND TARGET wiki_theme AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/main.cpp")
+if(TARGET wiki_storage AND TARGET wiki_theme AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/reader/article_reader.cpp")
+    add_library(wiki_ui_components STATIC
+        src/ui/graph/spatial_index.hpp
+        src/ui/graph/spatial_index.cpp
+        src/ui/graph/graph_viewport.hpp
+        src/ui/graph/graph_viewport.cpp
+        src/ui/reader/article_reader.hpp
+        src/ui/reader/article_reader.cpp
+        src/ui/sidebar/control_sidebar.hpp
+        src/ui/sidebar/control_sidebar.cpp
+        src/ui/race/race_panel.hpp
+        src/ui/race/race_panel.cpp
+        src/ui/main_window.hpp
+        src/ui/main_window.cpp
+    )
+    target_include_directories(wiki_ui_components PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(wiki_ui_components
+        PUBLIC
+            wiki_theme
+            wiki_storage
+            wiki_core
+            wiki_warnings
+            Qt6::Widgets
+            Qt6::OpenGL
+            Qt6::OpenGLWidgets
+            Qt6::Concurrent
+            nlohmann_json::nlohmann_json
+    )
+
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/main.cpp")
+        add_executable(wiki_app src/ui/main.cpp)
+        target_link_libraries(wiki_app PRIVATE wiki_ui_components wiki_warnings)
+        wiki_deploy_runtime_deps(wiki_app TRUE)
+    endif()
+elseif(TARGET wiki_storage AND TARGET wiki_theme AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/main.cpp")
     add_executable(wiki_app
         src/ui/graph/spatial_index.hpp
         src/ui/graph/spatial_index.cpp
@@ -405,5 +441,17 @@ if(BUILD_TESTING)
         endif()
         wiki_deploy_runtime_deps(test_wikitext_and_etl FALSE)
         wiki_register_test(test_wikitext_and_etl)
+    endif()
+
+    if(TARGET wiki_ui_components AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ui_models.cpp")
+        add_executable(test_ui_models tests/test_ui_models.cpp)
+        target_link_libraries(test_ui_models
+            PRIVATE
+                wiki_ui_components
+                wiki_warnings
+                Catch2::Catch2WithMain
+        )
+        wiki_deploy_runtime_deps(test_ui_models TRUE)
+        wiki_register_test(test_ui_models)
     endif()
 endif()

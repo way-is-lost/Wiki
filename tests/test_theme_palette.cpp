@@ -399,10 +399,10 @@ TEST_CASE("FontLoader registers all bundled IBM Plex TTF resources", "[theme][fo
     CHECK(all_families.contains(fonts->mono_family));
 }
 
-TEST_CASE("IconLoader loads and tints all 16 bundled Lucide SVG icons", "[theme][icons]") {
+TEST_CASE("IconLoader loads and tints all 26 bundled Lucide SVG icons", "[theme][icons]") {
     (void)ensureOffscreenGuiApp();
 
-    constexpr std::array<std::string_view, 16> kExpectedIcons = {{
+    constexpr std::array<std::string_view, 26> kExpectedIcons = {{
         "panel-left",
         "panel-right",
         "folder-open",
@@ -419,6 +419,16 @@ TEST_CASE("IconLoader loads and tints all 16 bundled Lucide SVG icons", "[theme]
         "arrow-right",
         "crosshair",
         "sliders-horizontal",
+        "list-tree",
+        "link-2",
+        "route",
+        "radar",
+        "trophy",
+        "orbit",
+        "play",
+        "square",
+        "shuffle",
+        "compass",
     }};
 
     const QColor tint = wiki::ui::theme::ThemePalette::obsidianDark().accent;

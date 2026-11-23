@@ -29,6 +29,11 @@ enum class NodeSizingMode : std::uint8_t {
     Uniform = 1,
 };
 
+enum class ViewMode : std::uint8_t {
+    GlobalMap = 0,
+    LocalEgo = 1,
+};
+
 class GraphViewport : public QOpenGLWidget, protected QOpenGLFunctions_3_3_Core {
     Q_OBJECT
 
@@ -40,7 +45,12 @@ public:
     void setTheme(const theme::ThemePalette& palette);
     void setColorMode(ColorMode mode);
     void setNodeSizingMode(NodeSizingMode mode);
+    void setViewMode(ViewMode mode);
+    void setEgoSpringEnabled(bool enabled);
     void setStructuralClassMask(std::uint8_t bitmask);
+    void setCategoryFilter(int primary_category_id);
+    void setHighlightSubset(std::span<const core::DocId> subset);
+    void setInteractionLocked(bool locked);
     void setSelectedNode(core::DocId doc_id, bool animate_focus = true);
     void setHighlightPath(std::span<const core::DocId> optimal_path,
                           std::span<const core::DocId> player_trail = {});
@@ -51,7 +61,11 @@ public:
 
     [[nodiscard]] ColorMode colorMode() const noexcept;
     [[nodiscard]] NodeSizingMode nodeSizingMode() const noexcept;
+    [[nodiscard]] ViewMode viewMode() const noexcept;
+    [[nodiscard]] bool egoSpringEnabled() const noexcept;
     [[nodiscard]] std::uint8_t structuralClassMask() const noexcept;
+    [[nodiscard]] int categoryFilter() const noexcept;
+    [[nodiscard]] bool interactionLocked() const noexcept;
     [[nodiscard]] core::DocId selectedNode() const noexcept;
     [[nodiscard]] bool showLabels() const noexcept;
 

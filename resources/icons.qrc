@@ -16,5 +16,15 @@
         <file alias="arrow-right.svg">icons/arrow-right.svg</file>
         <file alias="crosshair.svg">icons/crosshair.svg</file>
         <file alias="sliders-horizontal.svg">icons/sliders-horizontal.svg</file>
+        <file alias="list-tree.svg">icons/list-tree.svg</file>
+        <file alias="link-2.svg">icons/link-2.svg</file>
+        <file alias="route.svg">icons/route.svg</file>
+        <file alias="radar.svg">icons/radar.svg</file>
+        <file alias="trophy.svg">icons/trophy.svg</file>
+        <file alias="orbit.svg">icons/orbit.svg</file>
+        <file alias="play.svg">icons/play.svg</file>
+        <file alias="square.svg">icons/square.svg</file>
+        <file alias="shuffle.svg">icons/shuffle.svg</file>
+        <file alias="compass.svg">icons/compass.svg</file>
     </qresource>
 </RCC>
