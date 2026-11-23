@@ -4,6 +4,7 @@
 #include "core/csr_graph.hpp"
 #include "core/graph_algorithms.hpp"
 #include "ui/theme/icon_loader.hpp"
+#include "ui/theme/themed_widgets.hpp"
 
 #include <QComboBox>
 #include <QElapsedTimer>
@@ -188,7 +189,7 @@ struct RacePanel::Impl {
     // Page 0: Setup card
     QLineEdit* seed_edit = nullptr;
     QToolButton* random_seed_btn = nullptr;
-    QComboBox* difficulty_combo = nullptr;
+    theme::ThemedComboBox* difficulty_combo = nullptr;
     QPushButton* start_btn = nullptr;
     QLabel* setup_status_label = nullptr;
 
@@ -285,7 +286,7 @@ struct RacePanel::Impl {
         diff_lbl->setProperty("secondary", true);
         card_layout->addWidget(diff_lbl);
 
-        difficulty_combo = new QComboBox(card);
+        difficulty_combo = new theme::ThemedComboBox(card);
         for (std::size_t i = 0u; i < kDifficultyPresets.size(); ++i) {
             difficulty_combo->addItem(
                 QString::fromUtf8(kDifficultyPresets[i].label),
@@ -538,6 +539,9 @@ struct RacePanel::Impl {
         }
         if (new_seed_btn != nullptr) {
             new_seed_btn->setIcon(theme::IconLoader::tintedIcon("shuffle", fg, kButtonIconPx));
+        }
+        if (difficulty_combo != nullptr) {
+            difficulty_combo->setArrowColors(palette.text_secondary, palette.text_muted);
         }
         refreshPostOutcomeIcon();
     }

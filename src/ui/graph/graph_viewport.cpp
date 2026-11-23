@@ -4,6 +4,7 @@
 #include "core/types.hpp"
 #include "ui/graph/spatial_index.hpp"
 
+#include <QColor>
 #include <QEvent>
 #include <QFont>
 #include <QFontMetricsF>
@@ -266,8 +267,13 @@ void main() {
         ring_rgb = u_edge_path.rgb;
         ring_flags = 1u;
         alpha = 1.0;
-    } else if (u_has_selection != 0u && u_color_mode != 3u) {
-        alpha *= 0.82;
+    } else {
+        if (u_has_selection != 0u && u_color_mode != 3u) {
+            alpha *= 0.82;
+        }
+        if (length(a_pos) > 1.08) {
+            alpha *= 0.68;
+        }
     }
 
     float ring_pad = (ring_flags != 0u) ? 3.2 : 1.0;
@@ -1841,6 +1847,80 @@ struct GraphViewport::Impl {
         painter.end();
     }
 
+    void drawLocalEgoEmptyPrompt(QWidget& target, float vw, float vh) const {
+        const double view_w = static_cast<double>(vw);
+        const double view_h = static_cast<double>(vh);
+        if (view_w < 80.0 || view_h < 60.0) {
+            return;
+        }
+
+        const QString title = QStringLiteral("No Article Selected");
+        const QString subtitle = QStringLiteral(
+            "Select an article node on the map or search in the sidebar to view its local ego network.");
+
+        QFont title_font(label_font_family);
+        title_font.setPixelSize(14);
+        title_font.setWeight(QFont::DemiBold);
+
+        QFont sub_font(label_font_family);
+        sub_font.setPixelSize(12);
+        sub_font.setWeight(QFont::Normal);
+
+        const QFontMetricsF title_fm(title_font);
+        const QFontMetricsF sub_fm(sub_font);
+
+        constexpr double kPadX = 24.0;
+        constexpr double kPadY = 18.0;
+        constexpr double kGapY = 8.0;
+        const double max_card_w = std::max(120.0, view_w - 48.0);
+        const double card_w = std::min(400.0, max_card_w);
+        const double text_w = std::max(60.0, card_w - 2.0 * kPadX);
+
+        const QRectF title_measure = title_fm.boundingRect(
+            QRectF(0.0, 0.0, text_w, 200.0), Qt::AlignCenter | Qt::TextWordWrap, title);
+        const QRectF sub_measure = sub_fm.boundingRect(
+            QRectF(0.0, 0.0, text_w, 300.0), Qt::AlignCenter | Qt::TextWordWrap, subtitle);
+
+        const double content_h = title_measure.height() + kGapY + sub_measure.height();
+        const double card_h = std::clamp(
+            2.0 * kPadY + content_h, 48.0, std::max(48.0, view_h - 16.0));
+        const double card_x = 0.5 * (view_w - card_w);
+        const double card_y = 0.5 * (view_h - card_h);
+        const QRectF card_rect(card_x, card_y, card_w, card_h);
+
+        QPainter painter(&target);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setRenderHint(QPainter::TextAntialiasing, true);
+
+        QColor bg = theme.panel_bg;
+        bg.setAlpha(235);
+        QColor border = theme.border_strong;
+        border.setAlpha(210);
+
+        painter.setBrush(bg);
+        painter.setPen(QPen(border, 1.0));
+        painter.drawRoundedRect(card_rect, 8.0, 8.0);
+
+        const QRectF title_rect(
+            card_x + kPadX,
+            card_y + kPadY,
+            text_w,
+            title_measure.height() + 2.0);
+        const double sub_top = title_rect.bottom() + kGapY;
+        const double sub_h = std::max(10.0, card_rect.bottom() - kPadY - sub_top + 4.0);
+        const QRectF sub_rect(card_x + kPadX, sub_top, text_w, sub_h);
+
+        painter.setFont(title_font);
+        painter.setPen(theme.text_primary);
+        painter.drawText(title_rect, Qt::AlignHCenter | Qt::AlignTop | Qt::TextWordWrap, title);
+
+        painter.setFont(sub_font);
+        painter.setPen(theme.text_muted);
+        painter.drawText(sub_rect, Qt::AlignHCenter | Qt::AlignTop | Qt::TextWordWrap, subtitle);
+
+        painter.end();
+    }
+
     [[nodiscard]] GLuint compileShader(
         QOpenGLFunctions_3_3_Core& gl, GLenum type, const char* src) const {
         const GLuint shader = gl.glCreateShader(type);
@@ -2804,91 +2884,89 @@ void GraphViewport::paintGL() {
     glClearColor(bg[0], bg[1], bg[2], 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
 
-    if (impl_->node_gpu_count <= 0) {
-        glBindVertexArray(0u);
-        glUseProgram(0u);
-        glBindBuffer(GL_ARRAY_BUFFER, 0u);
-        glBindBuffer(GL_UNIFORM_BUFFER, 0u);
-        glDisable(GL_BLEND);
+    const bool has_valid_selection =
+        impl_->store != nullptr && impl_->store->isLoaded() &&
+        impl_->store->graph().validDoc(impl_->selected_id);
+    const bool show_ego_empty_prompt =
+        (impl_->view_mode == ViewMode::LocalEgo && !has_valid_selection);
+
+    if (impl_->node_gpu_count > 0 && !show_ego_empty_prompt) {
         glDisable(GL_DEPTH_TEST);
-        return;
-    }
-
-    glDisable(GL_DEPTH_TEST);
-    glDisable(GL_CULL_FACE);
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glBindBufferBase(GL_UNIFORM_BUFFER, 0u, impl_->theme_ubo);
-
-    const float scale = std::max(impl_->zoom * impl_->computeBaseScale(vw, vh), 1e-5f);
-    const float w_to_ndc_x = (2.0f * scale) / vw;
-    const float w_to_ndc_y = (2.0f * scale) / vh;
-    const float px_to_ndc_x = 2.0f / vw;
-    const float px_to_ndc_y = 2.0f / vh;
-    const GLuint has_sel = (impl_->selected_id != core::kInvalidDocId) ? 1u : 0u;
-
-    // Pass 0: Static structural backbone filaments (skipped in LocalEgo for neighborhood clarity).
-    if (impl_->view_mode == ViewMode::GlobalMap && impl_->backbone_program != 0u &&
-        impl_->backbone_gpu_count > 0) {
-        glUseProgram(impl_->backbone_program);
-        glUniform2f(impl_->u_backbone_camera_center, impl_->center_x, impl_->center_y);
-        glUniform2f(impl_->u_backbone_world_to_ndc, w_to_ndc_x, w_to_ndc_y);
-        glUniform2f(impl_->u_backbone_px_to_ndc, px_to_ndc_x, px_to_ndc_y);
-        glUniform2f(impl_->u_backbone_viewport_px, vw, vh);
-        glUniform1ui(impl_->u_backbone_color_mode, static_cast<GLuint>(impl_->color_mode));
-        glUniform1ui(impl_->u_backbone_has_selection, has_sel);
-
-        glBindVertexArray(impl_->backbone_vao);
-        glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, impl_->backbone_gpu_count);
-    }
-
-    // Pass 1: Dynamic edges (ego cluster, selected 1-hop, path/race, or local cluster at zoom >= 8x).
-    if (impl_->edge_program != 0u && impl_->edge_gpu_count > 0) {
-        glUseProgram(impl_->edge_program);
-        glUniform2f(impl_->u_edge_camera_center, impl_->center_x, impl_->center_y);
-        glUniform2f(impl_->u_edge_world_to_ndc, w_to_ndc_x, w_to_ndc_y);
-        glUniform2f(impl_->u_edge_px_to_ndc, px_to_ndc_x, px_to_ndc_y);
-        glUniform2f(impl_->u_edge_viewport_px, vw, vh);
-
-        glBindVertexArray(impl_->edge_vao);
-        glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, impl_->edge_gpu_count);
-    }
-
-    // Pass 2: Restrained Gaussian halo pass for prominent hubs and active nodes.
-    if (impl_->glow_program != 0u) {
-        const bool is_dark = impl_->theme_uniforms.params[0] > 0.5f;
-        glBlendFunc(GL_SRC_ALPHA, is_dark ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA);
-        glUseProgram(impl_->glow_program);
-        glUniform2f(impl_->u_glow_camera_center, impl_->center_x, impl_->center_y);
-        glUniform2f(impl_->u_glow_world_to_ndc, w_to_ndc_x, w_to_ndc_y);
-        glUniform2f(impl_->u_glow_px_to_ndc, px_to_ndc_x, px_to_ndc_y);
-        glUniform1f(impl_->u_glow_zoom, impl_->zoom);
-        glUniform1ui(impl_->u_glow_color_mode, static_cast<GLuint>(impl_->color_mode));
-        glUniform1ui(impl_->u_glow_sizing_mode, static_cast<GLuint>(impl_->sizing_mode));
-        glUniform1ui(impl_->u_glow_selected_id, static_cast<GLuint>(impl_->selected_id));
-        glUniform1ui(impl_->u_glow_hovered_id, static_cast<GLuint>(impl_->hovered_id));
-        glUniform1ui(impl_->u_glow_has_selection, has_sel);
-
-        glBindVertexArray(impl_->node_vao);
-        glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, impl_->node_gpu_count);
+        glDisable(GL_CULL_FACE);
+        glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    }
+        glBindBufferBase(GL_UNIFORM_BUFFER, 0u, impl_->theme_ubo);
 
-    // Pass 3: Crisp SDF node cores in 1 instanced draw call.
-    if (impl_->node_program != 0u) {
-        glUseProgram(impl_->node_program);
-        glUniform2f(impl_->u_node_camera_center, impl_->center_x, impl_->center_y);
-        glUniform2f(impl_->u_node_world_to_ndc, w_to_ndc_x, w_to_ndc_y);
-        glUniform2f(impl_->u_node_px_to_ndc, px_to_ndc_x, px_to_ndc_y);
-        glUniform1f(impl_->u_node_zoom, impl_->zoom);
-        glUniform1ui(impl_->u_node_color_mode, static_cast<GLuint>(impl_->color_mode));
-        glUniform1ui(impl_->u_node_sizing_mode, static_cast<GLuint>(impl_->sizing_mode));
-        glUniform1ui(impl_->u_node_selected_id, static_cast<GLuint>(impl_->selected_id));
-        glUniform1ui(impl_->u_node_hovered_id, static_cast<GLuint>(impl_->hovered_id));
-        glUniform1ui(impl_->u_node_has_selection, has_sel);
+        const float scale = std::max(impl_->zoom * impl_->computeBaseScale(vw, vh), 1e-5f);
+        const float w_to_ndc_x = (2.0f * scale) / vw;
+        const float w_to_ndc_y = (2.0f * scale) / vh;
+        const float px_to_ndc_x = 2.0f / vw;
+        const float px_to_ndc_y = 2.0f / vh;
+        const GLuint has_sel = has_valid_selection ? 1u : 0u;
 
-        glBindVertexArray(impl_->node_vao);
-        glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, impl_->node_gpu_count);
+        // Pass 0: Static structural backbone filaments (skipped in LocalEgo for neighborhood clarity).
+        if (impl_->view_mode == ViewMode::GlobalMap && impl_->backbone_program != 0u &&
+            impl_->backbone_gpu_count > 0) {
+            glUseProgram(impl_->backbone_program);
+            glUniform2f(impl_->u_backbone_camera_center, impl_->center_x, impl_->center_y);
+            glUniform2f(impl_->u_backbone_world_to_ndc, w_to_ndc_x, w_to_ndc_y);
+            glUniform2f(impl_->u_backbone_px_to_ndc, px_to_ndc_x, px_to_ndc_y);
+            glUniform2f(impl_->u_backbone_viewport_px, vw, vh);
+            glUniform1ui(impl_->u_backbone_color_mode, static_cast<GLuint>(impl_->color_mode));
+            glUniform1ui(impl_->u_backbone_has_selection, has_sel);
+
+            glBindVertexArray(impl_->backbone_vao);
+            glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, impl_->backbone_gpu_count);
+        }
+
+        // Pass 1: Dynamic edges (ego cluster, selected 1-hop, path/race, or local cluster at zoom >= 8x).
+        if (impl_->edge_program != 0u && impl_->edge_gpu_count > 0) {
+            glUseProgram(impl_->edge_program);
+            glUniform2f(impl_->u_edge_camera_center, impl_->center_x, impl_->center_y);
+            glUniform2f(impl_->u_edge_world_to_ndc, w_to_ndc_x, w_to_ndc_y);
+            glUniform2f(impl_->u_edge_px_to_ndc, px_to_ndc_x, px_to_ndc_y);
+            glUniform2f(impl_->u_edge_viewport_px, vw, vh);
+
+            glBindVertexArray(impl_->edge_vao);
+            glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, impl_->edge_gpu_count);
+        }
+
+        // Pass 2: Restrained Gaussian halo pass for prominent hubs and active nodes.
+        if (impl_->glow_program != 0u) {
+            const bool is_dark = impl_->theme_uniforms.params[0] > 0.5f;
+            glBlendFunc(GL_SRC_ALPHA, is_dark ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA);
+            glUseProgram(impl_->glow_program);
+            glUniform2f(impl_->u_glow_camera_center, impl_->center_x, impl_->center_y);
+            glUniform2f(impl_->u_glow_world_to_ndc, w_to_ndc_x, w_to_ndc_y);
+            glUniform2f(impl_->u_glow_px_to_ndc, px_to_ndc_x, px_to_ndc_y);
+            glUniform1f(impl_->u_glow_zoom, impl_->zoom);
+            glUniform1ui(impl_->u_glow_color_mode, static_cast<GLuint>(impl_->color_mode));
+            glUniform1ui(impl_->u_glow_sizing_mode, static_cast<GLuint>(impl_->sizing_mode));
+            glUniform1ui(impl_->u_glow_selected_id, static_cast<GLuint>(impl_->selected_id));
+            glUniform1ui(impl_->u_glow_hovered_id, static_cast<GLuint>(impl_->hovered_id));
+            glUniform1ui(impl_->u_glow_has_selection, has_sel);
+
+            glBindVertexArray(impl_->node_vao);
+            glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, impl_->node_gpu_count);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        }
+
+        // Pass 3: Crisp SDF node cores in 1 instanced draw call.
+        if (impl_->node_program != 0u) {
+            glUseProgram(impl_->node_program);
+            glUniform2f(impl_->u_node_camera_center, impl_->center_x, impl_->center_y);
+            glUniform2f(impl_->u_node_world_to_ndc, w_to_ndc_x, w_to_ndc_y);
+            glUniform2f(impl_->u_node_px_to_ndc, px_to_ndc_x, px_to_ndc_y);
+            glUniform1f(impl_->u_node_zoom, impl_->zoom);
+            glUniform1ui(impl_->u_node_color_mode, static_cast<GLuint>(impl_->color_mode));
+            glUniform1ui(impl_->u_node_sizing_mode, static_cast<GLuint>(impl_->sizing_mode));
+            glUniform1ui(impl_->u_node_selected_id, static_cast<GLuint>(impl_->selected_id));
+            glUniform1ui(impl_->u_node_hovered_id, static_cast<GLuint>(impl_->hovered_id));
+            glUniform1ui(impl_->u_node_has_selection, has_sel);
+
+            glBindVertexArray(impl_->node_vao);
+            glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, impl_->node_gpu_count);
+        }
     }
 
     glBindVertexArray(0u);
@@ -2899,8 +2977,16 @@ void GraphViewport::paintGL() {
     glDisable(GL_BLEND);
     glDisable(GL_DEPTH_TEST);
 
-    if (impl_->show_labels) {
+    bool used_painter = false;
+    if (show_ego_empty_prompt) {
+        impl_->drawLocalEgoEmptyPrompt(*this, vw, vh);
+        used_painter = true;
+    } else if (impl_->show_labels && impl_->node_gpu_count > 0) {
         impl_->drawHubLabels(*this, vw, vh);
+        used_painter = true;
+    }
+
+    if (used_painter) {
         glDisable(GL_SCISSOR_TEST);
         glDisable(GL_STENCIL_TEST);
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);

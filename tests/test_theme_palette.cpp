@@ -305,6 +305,8 @@ TEST_CASE("ThemePalette expands QSS, reader CSS, and GL uniforms cleanly", "[the
         CHECK(qss.contains(QStringLiteral("QLineEdit")));
         CHECK(qss.contains(QStringLiteral("QPushButton")));
         CHECK(qss.contains(QStringLiteral("QComboBox")));
+        CHECK(qss.contains(QStringLiteral("QComboBox::drop-down")));
+        CHECK(qss.contains(QStringLiteral("QComboBox::down-arrow")));
         CHECK(qss.contains(QStringLiteral("QCheckBox")));
         CHECK(qss.contains(QStringLiteral("QListView")));
         CHECK(qss.contains(QStringLiteral("QTreeView")));
@@ -399,10 +401,10 @@ TEST_CASE("FontLoader registers all bundled IBM Plex TTF resources", "[theme][fo
     CHECK(all_families.contains(fonts->mono_family));
 }
 
-TEST_CASE("IconLoader loads and tints all 26 bundled Lucide SVG icons", "[theme][icons]") {
+TEST_CASE("IconLoader loads and tints all 27 bundled Lucide SVG icons", "[theme][icons]") {
     (void)ensureOffscreenGuiApp();
 
-    constexpr std::array<std::string_view, 26> kExpectedIcons = {{
+    constexpr std::array<std::string_view, 27> kExpectedIcons = {{
         "panel-left",
         "panel-right",
         "folder-open",
@@ -418,6 +420,7 @@ TEST_CASE("IconLoader loads and tints all 26 bundled Lucide SVG icons", "[theme]
         "arrow-left",
         "arrow-right",
         "crosshair",
+        "atom",
         "sliders-horizontal",
         "list-tree",
         "link-2",

@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdint>
 #include <numeric>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -355,6 +356,7 @@ TEST_CASE("computeGlobalLayout normalizes LCC to radius 1.0 and isolates outer g
     for (std::size_t i = 0u; i < coords.size(); ++i) {
         CHECK(std::isfinite(coords[i].x));
         CHECK(std::isfinite(coords[i].y));
+        CHECK(std::hypot(coords[i].x, coords[i].y) <= 1.75f);
         CHECK(coords[i].x == coords2[i].x);
         CHECK(coords[i].y == coords2[i].y);
     }
@@ -363,24 +365,189 @@ TEST_CASE("computeGlobalLayout normalizes LCC to radius 1.0 and isolates outer g
     for (wiki::core::DocId i = 0u; i < 12u; ++i) {
         const float r = std::hypot(coords[i].x, coords[i].y);
         max_lcc_r = std::max(max_lcc_r, r);
+        CHECK(r <= 1.05f);
         CHECK(r <= 1.0001f);
     }
     CHECK(std::abs(max_lcc_r - 1.0f) < 1e-4f);
 
     for (wiki::core::DocId i = 12u; i <= 15u; ++i) {
         const float r = std::hypot(coords[i].x, coords[i].y);
-        CHECK(coords[i].x >= 1.1999f);
-        CHECK(coords[i].x <= 1.3401f);
-        CHECK(std::abs(coords[i].y) <= 0.5501f);
-        CHECK(r >= 1.1999f);
+        const float angle = std::atan2(coords[i].y, coords[i].x);
+        CHECK(coords[i].x > 0.0f);
+        CHECK(r >= 1.10f);
+        CHECK(r >= 1.13f);
+        CHECK(r <= 1.3801f);
+        CHECK(std::abs(angle) <= 0.7201f);
     }
 
     for (wiki::core::DocId i = 16u; i <= 20u; ++i) {
         const float r = std::hypot(coords[i].x, coords[i].y);
-        CHECK(coords[i].x >= 1.41f);
-        CHECK(coords[i].x <= 1.6351f);
-        CHECK(std::abs(coords[i].y) <= 0.6851f);
-        CHECK(r >= 1.41f);
+        const float angle = std::atan2(coords[i].y, coords[i].x);
+        CHECK(coords[i].x > 0.0f);
+        CHECK(r >= 1.10f);
+        CHECK(r >= 1.39f);
+        CHECK(r <= 1.62f);
+        CHECK(std::abs(angle) <= 0.89f);
+    }
+
+    // Verify peripheral pockets stay locally compact (diameter <= 2 * 0.035).
+    for (wiki::core::DocId a = 16u; a <= 18u; ++a) {
+        for (wiki::core::DocId b = a + 1u; b <= 18u; ++b) {
+            const float d = std::hypot(coords[a].x - coords[b].x, coords[a].y - coords[b].y);
+            CHECK(d <= 0.071f);
+        }
+    }
+    CHECK(std::hypot(coords[19].x - coords[20].x, coords[19].y - coords[20].y) <= 0.071f);
+}
+
+TEST_CASE("computeGlobalLayout scatters DeadEndOrphan nodes in non-collinear 2D crescent across categories",
+          "[core][algorithms][layout]") {
+    auto verifyNonCollinearSpread = [](std::span<const wiki::core::Vec2f> orphan_pts,
+                                       std::size_t min_x_buckets,
+                                       std::size_t min_y_buckets,
+                                       double min_var_x,
+                                       double min_var_y) {
+        REQUIRE(orphan_pts.size() >= 8u);
+        double mean_x = 0.0;
+        double mean_y = 0.0;
+        std::vector<int> x_buckets;
+        std::vector<int> y_buckets;
+        x_buckets.reserve(orphan_pts.size());
+        y_buckets.reserve(orphan_pts.size());
+
+        for (const auto& p : orphan_pts) {
+            mean_x += static_cast<double>(p.x);
+            mean_y += static_cast<double>(p.y);
+            x_buckets.push_back(static_cast<int>(std::floor(p.x * 25.0f)));
+            y_buckets.push_back(static_cast<int>(std::floor(p.y * 25.0f)));
+        }
+        const double inv_n = 1.0 / static_cast<double>(orphan_pts.size());
+        mean_x *= inv_n;
+        mean_y *= inv_n;
+
+        double var_x = 0.0;
+        double var_y = 0.0;
+        for (const auto& p : orphan_pts) {
+            const double dx = static_cast<double>(p.x) - mean_x;
+            const double dy = static_cast<double>(p.y) - mean_y;
+            var_x += dx * dx;
+            var_y += dy * dy;
+        }
+        var_x *= inv_n;
+        var_y *= inv_n;
+
+        std::ranges::sort(x_buckets);
+        const auto ux = std::ranges::unique(x_buckets);
+        x_buckets.erase(ux.begin(), ux.end());
+
+        std::ranges::sort(y_buckets);
+        const auto uy = std::ranges::unique(y_buckets);
+        y_buckets.erase(uy.begin(), uy.end());
+
+        CHECK(var_x > min_var_x);
+        CHECK(var_y > min_var_y);
+        CHECK(x_buckets.size() >= min_x_buckets);
+        CHECK(y_buckets.size() >= min_y_buckets);
+    };
+
+    SECTION("Multi-category DeadEndOrphan nodes exhibit 2D crescent spread") {
+        // 0..15: LCC, 16..39: 24 DeadEndOrphans across categories 0..12, 40..42: OrphanGroup
+        constexpr wiki::core::DocId kLccCount = 16u;
+        constexpr wiki::core::DocId kOrphanCount = 24u;
+        constexpr wiki::core::DocId kTotalNodes = kLccCount + kOrphanCount + 3u;
+        wiki::core::CsrBuilder builder(kTotalNodes);
+        for (wiki::core::DocId i = 0u; i < kLccCount; ++i) {
+            builder.addRawEdge(i, (i + 1u) % kLccCount);
+            builder.addRawEdge(i, (i + 3u) % kLccCount);
+        }
+        builder.addRawEdge(40u, 41u);
+        builder.addRawEdge(41u, 42u);
+        builder.addRawEdge(42u, 40u);
+
+        std::vector<wiki::core::NodeMeta> custom(kTotalNodes);
+        for (wiki::core::DocId i = 0u; i < kOrphanCount; ++i) {
+            custom[kLccCount + i].primary_category_id = static_cast<std::uint8_t>(i % 13u);
+        }
+        OwnedGraph og = finalizeGraph(builder, std::move(custom));
+        const auto comms = wiki::core::detectCommunities(
+            og.csr.node_count, og.csr.out_row_ptr, og.csr.out_col_idx, 42u);
+        for (wiki::core::DocId i = 0u; i < og.csr.node_count; ++i) {
+            og.meta[i].community_id = comms.community_ids[i];
+        }
+
+        wiki::core::LayoutParams params{};
+        params.iterations = 80u;
+        params.seed = 42u;
+        const auto coords = wiki::core::computeGlobalLayout(
+            og.csr.node_count, og.csr.out_row_ptr, og.csr.out_col_idx, og.meta, params);
+        REQUIRE(coords.size() == kTotalNodes);
+
+        for (wiki::core::DocId i = 0u; i < kTotalNodes; ++i) {
+            REQUIRE(std::isfinite(coords[i].x));
+            REQUIRE(std::isfinite(coords[i].y));
+            const float r = std::hypot(coords[i].x, coords[i].y);
+            CHECK(r <= 1.75f);
+            if (i < kLccCount) {
+                CHECK(r <= 1.05f);
+            } else if (i < kLccCount + kOrphanCount) {
+                CHECK(r >= 1.10f);
+                CHECK(r >= 1.13f);
+                CHECK(r <= 1.3801f);
+            } else {
+                CHECK(r >= 1.10f);
+                CHECK(r >= 1.39f);
+            }
+        }
+
+        const std::span<const wiki::core::Vec2f> orphan_span(
+            coords.data() + kLccCount, kOrphanCount);
+        verifyNonCollinearSpread(orphan_span, 4u, 6u, 1e-3, 1e-2);
+    }
+
+    SECTION("Single-category DeadEndOrphan nodes remain non-collinear") {
+        constexpr wiki::core::DocId kLccCount = 16u;
+        constexpr wiki::core::DocId kOrphanCount = 12u;
+        constexpr wiki::core::DocId kTotalNodes = kLccCount + kOrphanCount;
+        wiki::core::CsrBuilder builder(kTotalNodes);
+        for (wiki::core::DocId i = 0u; i < kLccCount; ++i) {
+            builder.addRawEdge(i, (i + 1u) % kLccCount);
+            builder.addRawEdge(i, (i + 3u) % kLccCount);
+        }
+
+        std::vector<wiki::core::NodeMeta> custom(kTotalNodes);
+        for (wiki::core::DocId i = 0u; i < kOrphanCount; ++i) {
+            custom[kLccCount + i].primary_category_id = 3u;
+        }
+        OwnedGraph og = finalizeGraph(builder, std::move(custom));
+        const auto comms = wiki::core::detectCommunities(
+            og.csr.node_count, og.csr.out_row_ptr, og.csr.out_col_idx, 42u);
+        for (wiki::core::DocId i = 0u; i < og.csr.node_count; ++i) {
+            og.meta[i].community_id = comms.community_ids[i];
+        }
+
+        wiki::core::LayoutParams params{};
+        params.iterations = 80u;
+        params.seed = 42u;
+        const auto coords = wiki::core::computeGlobalLayout(
+            og.csr.node_count, og.csr.out_row_ptr, og.csr.out_col_idx, og.meta, params);
+        REQUIRE(coords.size() == kTotalNodes);
+
+        for (wiki::core::DocId i = 0u; i < kTotalNodes; ++i) {
+            const float r = std::hypot(coords[i].x, coords[i].y);
+            CHECK(std::isfinite(coords[i].x));
+            CHECK(std::isfinite(coords[i].y));
+            CHECK(r <= 1.75f);
+            if (i < kLccCount) {
+                CHECK(r <= 1.05f);
+            } else {
+                CHECK(r >= 1.10f);
+                CHECK(r >= 1.13f);
+            }
+        }
+
+        const std::span<const wiki::core::Vec2f> orphan_span(
+            coords.data() + kLccCount, kOrphanCount);
+        verifyNonCollinearSpread(orphan_span, 3u, 3u, 5e-4, 1e-3);
     }
 }
 

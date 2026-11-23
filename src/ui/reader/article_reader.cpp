@@ -22,6 +22,7 @@
 #include <QSignalBlocker>
 #include <QSize>
 #include <QSplitter>
+#include <QStringList>
 #include <QTabWidget>
 #include <QTextBrowser>
 #include <QToolButton>
@@ -33,6 +34,7 @@
 #include <QWheelEvent>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <format>
@@ -59,6 +61,89 @@ constexpr int kDefaultTocWidth = 175;
 
 [[nodiscard]] QString toQString(std::string_view sv) {
     return QString::fromUtf8(sv.data(), static_cast<qsizetype>(sv.size()));
+}
+
+[[nodiscard]] bool isAllAsciiDigits(const QString& text) noexcept {
+    if (text.isEmpty()) {
+        return false;
+    }
+    for (const QChar ch : text) {
+        if (ch < QLatin1Char('0') || ch > QLatin1Char('9')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+[[nodiscard]] std::optional<std::uint32_t> parseDocIdFromUrl(const QUrl& url) {
+    if (url.scheme().compare(QStringLiteral("doc"), Qt::CaseInsensitive) != 0) {
+        return std::nullopt;
+    }
+
+    QString candidate = url.host().trimmed();
+    if (candidate.isEmpty() ||
+        candidate.compare(QStringLiteral("id"), Qt::CaseInsensitive) == 0) {
+        candidate = url.path().trimmed();
+        while (candidate.startsWith(QLatin1Char('/'))) {
+            candidate.remove(0, 1);
+        }
+        if (candidate.startsWith(QStringLiteral("id/"), Qt::CaseInsensitive)) {
+            candidate.remove(0, 3);
+        }
+    }
+
+    if (candidate.isEmpty()) {
+        return std::nullopt;
+    }
+
+    if (isAllAsciiDigits(candidate)) {
+        bool ok = false;
+        const quint32 raw_id = candidate.toUInt(&ok, 10);
+        return ok ? std::optional<std::uint32_t>{static_cast<std::uint32_t>(raw_id)}
+                  : std::nullopt;
+    }
+
+    // Qt's QUrl normalizes numeric hosts like "doc://1050" to an IPv4 dotted quad ("0.0.4.26").
+    const QStringList parts = candidate.split(QLatin1Char('.'), Qt::KeepEmptyParts);
+    if (parts.size() != 4) {
+        return std::nullopt;
+    }
+
+    std::array<std::uint32_t, 4> octets{};
+    for (qsizetype i = 0; i < 4; ++i) {
+        const QString& part = parts[i];
+        if (!isAllAsciiDigits(part)) {
+            return std::nullopt;
+        }
+        bool ok = false;
+        const quint32 octet = part.toUInt(&ok, 10);
+        if (!ok || octet > 255u) {
+            return std::nullopt;
+        }
+        octets[static_cast<std::size_t>(i)] = static_cast<std::uint32_t>(octet);
+    }
+
+    return (octets[0] << 24u) | (octets[1] << 16u) | (octets[2] << 8u) | octets[3];
+}
+
+[[nodiscard]] QString formatStructuralClassDisplay(core::StructuralClass cls) {
+    switch (cls) {
+        case core::StructuralClass::Normal:
+            return QStringLiteral("Normal");
+        case core::StructuralClass::Orphan:
+            return QStringLiteral("Orphan");
+        case core::StructuralClass::DeadEnd:
+            return QStringLiteral("Dead End");
+        case core::StructuralClass::DeadEndOrphan:
+            return QStringLiteral("Dead-End Orphan");
+        case core::StructuralClass::OrphanGroup:
+            return QStringLiteral("Orphan Group");
+        case core::StructuralClass::DisguisedDeadEnd:
+            return QStringLiteral("Disguised Dead End");
+        case core::StructuralClass::DisguisedDeadEndOrphan:
+            return QStringLiteral("Disguised Dead-End Orphan");
+    }
+    return QStringLiteral("Unknown");
 }
 
 [[nodiscard]] int readJsonInt(const nlohmann::json& obj, const char* key, int fallback) noexcept {
@@ -283,6 +368,9 @@ struct ArticleReader::Impl {
 
     // Header labels (Qt parented)
     QLabel* title_label = nullptr;
+    QWidget* meta_widget = nullptr;
+    QLabel* category_badge = nullptr;
+    QLabel* class_badge = nullptr;
     QLabel* meta_label = nullptr;
 
     // Reader splitters & content widgets (Qt parented)
@@ -301,7 +389,7 @@ struct ArticleReader::Impl {
 
     void buildUi() {
         auto* root = new QVBoxLayout(owner);
-        root->setContentsMargins(0, 0, 0, 0);
+        root->setContentsMargins(8, 6, 8, 8);
         root->setSpacing(6);
 
         auto* toolbar = new QHBoxLayout();
@@ -338,6 +426,10 @@ struct ArticleReader::Impl {
         toolbar->addWidget(zoom_in_btn);
         root->addLayout(toolbar);
 
+        auto* header_layout = new QVBoxLayout();
+        header_layout->setContentsMargins(2, 2, 2, 2);
+        header_layout->setSpacing(5);
+
         title_label = new QLabel(owner);
         title_label->setWordWrap(true);
         title_label->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -345,14 +437,43 @@ struct ArticleReader::Impl {
         title_font.setWeight(QFont::DemiBold);
         title_label->setFont(title_font);
         title_label->setStyleSheet(QStringLiteral("font-size: 18px; font-weight: 600;"));
-        root->addWidget(title_label);
+        header_layout->addWidget(title_label);
 
-        meta_label = new QLabel(owner);
+        meta_widget = new QWidget(owner);
+        auto* meta_layout = new QVBoxLayout(meta_widget);
+        meta_layout->setContentsMargins(0, 0, 0, 0);
+        meta_layout->setSpacing(4);
+
+        auto* badge_row = new QHBoxLayout();
+        badge_row->setContentsMargins(0, 0, 0, 0);
+        badge_row->setSpacing(6);
+
+        QFont badge_font(fonts.sans_family, 9);
+        badge_font.setWeight(QFont::Medium);
+
+        category_badge = new QLabel(meta_widget);
+        category_badge->setProperty("badge", true);
+        category_badge->setFont(badge_font);
+
+        class_badge = new QLabel(meta_widget);
+        class_badge->setProperty("badge", true);
+        class_badge->setFont(badge_font);
+
+        badge_row->addWidget(category_badge);
+        badge_row->addWidget(class_badge);
+        badge_row->addStretch(1);
+        meta_layout->addLayout(badge_row);
+
+        meta_label = new QLabel(meta_widget);
         meta_label->setWordWrap(true);
         meta_label->setProperty("secondary", true);
         meta_label->setProperty("mono", true);
         meta_label->setFont(QFont(fonts.mono_family, 9));
-        root->addWidget(meta_label);
+        meta_layout->addWidget(meta_label);
+
+        meta_widget->setVisible(false);
+        header_layout->addWidget(meta_widget);
+        root->addLayout(header_layout);
 
         vertical_splitter = new QSplitter(Qt::Vertical, owner);
         vertical_splitter->setChildrenCollapsible(false);
@@ -655,17 +776,9 @@ struct ArticleReader::Impl {
 
     void handleAnchorClicked(const QUrl& url) {
         if (url.scheme().compare(QStringLiteral("doc"), Qt::CaseInsensitive) == 0) {
-            QString id_str = url.host();
-            if (id_str.isEmpty()) {
-                id_str = url.path();
-                while (id_str.startsWith(QLatin1Char('/'))) {
-                    id_str.remove(0, 1);
-                }
-            }
-            bool ok = false;
-            const quint32 raw_id = id_str.toUInt(&ok);
-            if (ok && store != nullptr && store->isLoaded()) {
-                const auto target_id = static_cast<core::DocId>(raw_id);
+            if (const std::optional<std::uint32_t> parsed_id = parseDocIdFromUrl(url);
+                parsed_id.has_value() && store != nullptr && store->isLoaded()) {
+                const auto target_id = static_cast<core::DocId>(*parsed_id);
                 if (store->graph().validDoc(target_id)) {
                     emit owner->articleLinkActivated(static_cast<std::uint32_t>(target_id));
                     return;
@@ -824,14 +937,15 @@ void ArticleReader::displayArticle(core::DocId doc_id, bool push_history) {
     const std::string_view graph_title = graph.title(doc_id);
     const auto& meta = graph.meta(doc_id);
     impl_->title_label->setText(toQString(graph_title));
+    impl_->category_badge->setText(toQString(core::categoryName(meta.primary_category_id)));
+    impl_->class_badge->setText(formatStructuralClassDisplay(meta.structuralClassEnum()));
     impl_->meta_label->setText(toQString(std::format(
-        "{} | {} | In {} / Out {} / PR {:.5f} / Community {}",
-        core::structuralClassName(meta.structuralClassEnum()),
-        core::categoryName(meta.primary_category_id),
+        "In {} | Out {} | PR {:.3f}% | Community {}",
         meta.in_degree,
         meta.out_degree,
-        meta.pagerank_score,
+        static_cast<double>(meta.pagerank_score) * 100.0,
         meta.community_id)));
+    impl_->meta_widget->setVisible(true);
 
     impl_->outgoing_model->setOrigin(&graph, doc_id);
     impl_->incoming_model->setOrigin(&graph, doc_id);
@@ -880,22 +994,25 @@ void ArticleReader::showEmptyState() {
     impl_->refreshInspectorTabTitles();
     impl_->updateNavButtons();
 
+    impl_->category_badge->clear();
+    impl_->class_badge->clear();
+    impl_->meta_label->clear();
+    impl_->meta_widget->setVisible(false);
+
     if (impl_->store == nullptr || !impl_->store->isLoaded()) {
         impl_->title_label->setText(QStringLiteral("No Dataset Loaded"));
-        impl_->meta_label->setText(QStringLiteral(
-            "Select a directory containing graph.bin, layout.bin, and articles.db."));
         impl_->current_raw_body_html = QStringLiteral(
             "<h2>SimpleWiki Network Explorer</h2>"
-            "<p>No processed dataset is loaded yet. Click the folder icon "
-            "in the toolbar or run with <code>--data-dir &lt;path&gt;</code>.</p>");
+            "<p>No processed dataset is loaded yet. Open a directory containing "
+            "<code>graph.bin</code>, <code>layout.bin</code>, and <code>articles.db</code> "
+            "from the toolbar or launch with <code>--data-dir &lt;path&gt;</code>.</p>");
     } else {
         impl_->title_label->setText(QStringLiteral("Explore Articles"));
-        impl_->meta_label->setText(
-            QStringLiteral("Select a node in the graph or search in the sidebar."));
         impl_->current_raw_body_html = QStringLiteral(
             "<h2>Dataset Ready</h2>"
-            "<p>Loaded <strong>%1</strong> articles and <strong>%2</strong> directed links. "
-            "Click any node on the canvas or type in the search bar to inspect an article.</p>")
+            "<p>Loaded <strong>%1</strong> articles and <strong>%2</strong> directed links.</p>"
+            "<p>Select a node on the graph canvas or search in the sidebar to inspect an "
+            "article.</p>")
                                            .arg(impl_->store->graph().nodeCount())
                                            .arg(impl_->store->graph().edgeCount());
     }

@@ -15,6 +15,7 @@
         <file alias="arrow-left.svg">icons/arrow-left.svg</file>
         <file alias="arrow-right.svg">icons/arrow-right.svg</file>
         <file alias="crosshair.svg">icons/crosshair.svg</file>
+        <file alias="atom.svg">icons/atom.svg</file>
         <file alias="sliders-horizontal.svg">icons/sliders-horizontal.svg</file>
         <file alias="list-tree.svg">icons/list-tree.svg</file>
         <file alias="link-2.svg">icons/link-2.svg</file>

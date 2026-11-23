@@ -11,6 +11,7 @@
 #include "ui/sidebar/control_sidebar.hpp"
 #include "ui/theme/font_loader.hpp"
 #include "ui/theme/theme_palette.hpp"
+#include "ui/theme/themed_widgets.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -19,17 +20,28 @@
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QHeaderView>
+#include <QImage>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListView>
 #include <QListWidget>
+#include <QMouseEvent>
+#include <QPixmap>
+#include <QPoint>
+#include <QPointF>
 #include <QPushButton>
 #include <QStackedWidget>
+#include <QStatusBar>
 #include <QSurfaceFormat>
 #include <QTableView>
 #include <QTableWidget>
+#include <QTextBrowser>
+#include <QTextCursor>
+#include <QTextDocument>
 #include <QToolButton>
 #include <QTreeWidget>
+#include <QUrl>
 
 #include <algorithm>
 #include <array>
@@ -346,6 +358,186 @@ TestDatasetFixture buildMiniDataset(const std::filesystem::path& dir) {
     return out;
 }
 
+// Builds a 1051-node dataset where the 8 eligible Normal LCC nodes are DocIds 1043..1050
+// so every race hop and doc://1050 link exercises Qt's numeric-host IPv4 QUrl normalization.
+TestDatasetFixture buildDoc1050Dataset(const std::filesystem::path& dir) {
+    constexpr std::uint32_t kNodes = 1051u;
+    constexpr wiki::core::DocId kRingBase = 1043u;
+    constexpr wiki::core::DocId kRingCount = 8u;
+    wiki::core::CsrBuilder builder(kNodes);
+
+    // Directed 8-cycle 1043 -> 1044 -> ... -> 1050 -> 1043 plus sink links to DeadEnds 8..10.
+    for (wiki::core::DocId i = 0u; i < kRingCount; ++i) {
+        const wiki::core::DocId u = kRingBase + i;
+        const wiki::core::DocId next = kRingBase + ((i + 1u) % kRingCount);
+        builder.addRawEdge(u, next);
+        builder.addRawEdge(u, 8u);
+        builder.addRawEdge(u, 9u);
+        builder.addRawEdge(u, 10u);
+    }
+    // Node 0 also links directly to node 1050 for standalone ArticleReader click testing.
+    builder.addRawEdge(0u, 1050u);
+
+    // Orphan feeders 12..17 link to all ring nodes 1043..1050 (in_degree == 7 >= 6).
+    for (wiki::core::DocId feeder = 12u; feeder <= 17u; ++feeder) {
+        for (wiki::core::DocId target = kRingBase; target < kNodes; ++target) {
+            builder.addRawEdge(feeder, target);
+        }
+    }
+
+    const wiki::core::CsrBuildResult csr = builder.build();
+
+    std::vector<wiki::core::NodeMeta> metas(kNodes);
+    for (wiki::core::DocId u = 0u; u < kNodes; ++u) {
+        metas[u].out_degree = csr.out_row_ptr[u + 1u] - csr.out_row_ptr[u];
+        metas[u].in_degree = csr.in_row_ptr[u + 1u] - csr.in_row_ptr[u];
+        metas[u].pagerank_score = 0.001f;
+        metas[u].community_id = static_cast<std::uint16_t>(u % 3u);
+        metas[u].primary_category_id = static_cast<std::uint8_t>((u % 5u) + 1u);
+        metas[u].structural_class =
+            static_cast<std::uint8_t>(wiki::core::StructuralClass::DeadEndOrphan);
+    }
+
+    metas[0].structural_class = static_cast<std::uint8_t>(wiki::core::StructuralClass::Orphan);
+    metas[0].flags = wiki::core::NodeFlags::kInLargestComponent | wiki::core::NodeFlags::kHadRawLinks;
+    for (wiki::core::DocId u = 8u; u <= 10u; ++u) {
+        metas[u].structural_class = static_cast<std::uint8_t>(wiki::core::StructuralClass::DeadEnd);
+        metas[u].flags = wiki::core::NodeFlags::kInLargestComponent;
+    }
+    for (wiki::core::DocId u = 12u; u <= 17u; ++u) {
+        metas[u].structural_class = static_cast<std::uint8_t>(wiki::core::StructuralClass::Orphan);
+        metas[u].flags = wiki::core::NodeFlags::kInLargestComponent | wiki::core::NodeFlags::kHadRawLinks;
+    }
+    for (wiki::core::DocId u = kRingBase; u < kNodes; ++u) {
+        metas[u].structural_class = static_cast<std::uint8_t>(wiki::core::StructuralClass::Normal);
+        metas[u].flags = wiki::core::NodeFlags::kInLargestComponent | wiki::core::NodeFlags::kHadRawLinks;
+        metas[u].pagerank_score = 0.05f;
+    }
+
+    std::vector<std::string> titles;
+    titles.reserve(kNodes);
+    std::vector<std::uint32_t> title_offsets;
+    title_offsets.reserve(kNodes + 1u);
+    std::vector<char> title_blob;
+    title_offsets.push_back(0u);
+    for (wiki::core::DocId u = 0u; u < kNodes; ++u) {
+        std::string title = "Article " + std::to_string(u);
+        title_blob.insert(title_blob.end(), title.begin(), title.end());
+        title_offsets.push_back(static_cast<std::uint32_t>(title_blob.size()));
+        titles.push_back(std::move(title));
+    }
+    const std::vector<wiki::core::DocId> sorted_order =
+        wiki::core::buildSortedTitleOrder(kNodes, title_offsets, title_blob);
+
+    std::vector<wiki::core::Vec2f> coords(kNodes);
+    for (wiki::core::DocId u = 0u; u < kNodes; ++u) {
+        coords[u] = wiki::core::Vec2f{
+            static_cast<float>(u % 32u) * 0.5f - 8.0f,
+            static_cast<float>(u / 32u) * 0.5f - 8.0f,
+        };
+    }
+
+    wiki::core::GraphWriteInput g_in;
+    g_in.node_count = csr.node_count;
+    g_in.edge_count = csr.edge_count;
+    g_in.out_row_ptr = csr.out_row_ptr;
+    g_in.out_col_idx = csr.out_col_idx;
+    g_in.in_row_ptr = csr.in_row_ptr;
+    g_in.in_col_idx = csr.in_col_idx;
+    g_in.node_meta = metas;
+    g_in.title_offsets = title_offsets;
+    g_in.title_blob = title_blob;
+    g_in.sorted_title_order = sorted_order;
+
+    const auto checksum = wiki::core::writeGraphFile(dir / "graph.bin", g_in);
+    REQUIRE(checksum.has_value());
+    REQUIRE(wiki::core::writeLayoutFile(dir / "layout.bin", coords, *checksum, 1u).has_value());
+
+    {
+        wiki::storage::ArticleDatabase writer;
+        REQUIRE(writer.createAndOpen(dir / "articles.db").has_value());
+        REQUIRE(writer.beginTransaction().has_value());
+
+        const std::vector<std::string> raw_cats = {"Science"};
+        REQUIRE(writer.insertArticle({
+            .doc_id = 0u,
+            .title = titles[0],
+            .html_body = "<h1>Article 0</h1><p>Jump to <a href=\"doc://1050\">Article 1050</a>.</p>",
+            .plain_text = "Article 0 jump to Article 1050.",
+            .toc_json = "[]",
+            .categories_json = R"(["Science"])",
+            .raw_categories = raw_cats,
+        }).has_value());
+
+        for (wiki::core::DocId i = 0u; i < kRingCount; ++i) {
+            const wiki::core::DocId u = kRingBase + i;
+            const wiki::core::DocId next = kRingBase + ((i + 1u) % kRingCount);
+            const std::string next_str = std::to_string(next);
+            const std::string html =
+                "<h1>" + titles[u] + "</h1><p>Next hop: <a href=\"doc://" + next_str + "\">" +
+                titles[next] + "</a>.</p>";
+            const std::string plain = titles[u] + " next hop " + titles[next] + ".";
+            REQUIRE(writer.insertArticle({
+                .doc_id = u,
+                .title = titles[u],
+                .html_body = html,
+                .plain_text = plain,
+                .toc_json = "[]",
+                .categories_json = R"(["Science"])",
+                .raw_categories = raw_cats,
+            }).has_value());
+        }
+
+        REQUIRE(writer.commitTransaction().has_value());
+        REQUIRE(writer.writeTopCategories().has_value());
+        REQUIRE(writer.rebuildFtsIndex().has_value());
+        writer.close();
+    }
+
+    TestDatasetFixture out;
+    REQUIRE(out.store.load(dir).has_value());
+    REQUIRE(out.db.openReadOnly(dir / "articles.db").has_value());
+    return out;
+}
+
+void clickRenderedHyperlink(
+    QTextBrowser* browser, const QString& link_text, const QString& expected_href) {
+    REQUIRE(browser != nullptr);
+    QCoreApplication::processEvents();
+    const QTextCursor found = browser->document()->find(link_text);
+    REQUIRE_FALSE(found.isNull());
+
+    QTextCursor probe = found;
+    const int mid_pos = (found.selectionStart() + found.selectionEnd()) / 2;
+    probe.setPosition(mid_pos);
+    browser->setTextCursor(probe);
+    browser->ensureCursorVisible();
+    QCoreApplication::processEvents();
+
+    const QPoint click_pt = browser->cursorRect(probe).center();
+    REQUIRE(browser->anchorAt(click_pt) == expected_href);
+
+    const QPointF local_pos(click_pt);
+    const QPointF global_pos(browser->viewport()->mapToGlobal(click_pt));
+    QMouseEvent press(
+        QEvent::MouseButtonPress,
+        local_pos,
+        global_pos,
+        Qt::LeftButton,
+        Qt::LeftButton,
+        Qt::NoModifier);
+    QMouseEvent release(
+        QEvent::MouseButtonRelease,
+        local_pos,
+        global_pos,
+        Qt::LeftButton,
+        Qt::NoButton,
+        Qt::NoModifier);
+    QCoreApplication::sendEvent(browser->viewport(), &press);
+    QCoreApplication::sendEvent(browser->viewport(), &release);
+    QCoreApplication::processEvents();
+}
+
 }  // namespace
 
 TEST_CASE("ArticleReader displays TOC tree, link lists, history, zoom, and race lock", "[ui][reader]") {
@@ -357,10 +549,45 @@ TEST_CASE("ArticleReader displays TOC tree, link lists, history, zoom, and race 
     reader.setDataset(&fixture.store, &fixture.db);
     reader.applyTheme(wiki::ui::theme::ThemePalette::obsidianDark());
 
+    // Empty state hides the redundant metadata subtitle under "Explore Articles".
+    bool saw_explore_title = false;
+    bool saw_hidden_empty_meta = false;
+    for (QLabel* lbl : reader.findChildren<QLabel*>()) {
+        if (lbl->text() == QStringLiteral("Explore Articles")) {
+            saw_explore_title = true;
+        }
+        if (lbl->property("secondary").toBool()) {
+            CHECK(lbl->text().isEmpty());
+            CHECK_FALSE(lbl->isVisibleTo(&reader));
+            saw_hidden_empty_meta = true;
+        }
+    }
+    CHECK(saw_explore_title);
+    CHECK(saw_hidden_empty_meta);
+
     reader.displayArticle(0u, true);
     CHECK(reader.currentDocId() == 0u);
     CHECK_FALSE(reader.canGoBack());
     CHECK_FALSE(reader.canGoForward());
+
+    bool saw_cat_badge = false;
+    bool saw_class_badge = false;
+    bool saw_stats_label = false;
+    for (QLabel* lbl : reader.findChildren<QLabel*>()) {
+        if (lbl->property("badge").toBool()) {
+            if (lbl->text() == QStringLiteral("Science & Nature")) {
+                saw_cat_badge = true;
+            } else if (lbl->text() == QStringLiteral("Normal")) {
+                saw_class_badge = true;
+            }
+        } else if (lbl->property("secondary").toBool() &&
+                   lbl->text().contains(QStringLiteral("In 7 | Out 5 | PR 5.400%"))) {
+            saw_stats_label = true;
+        }
+    }
+    CHECK(saw_cat_badge);
+    CHECK(saw_class_badge);
+    CHECK(saw_stats_label);
 
     auto* toc_tree = reader.findChild<QTreeWidget*>();
     REQUIRE(toc_tree != nullptr);
@@ -423,8 +650,8 @@ TEST_CASE("ControlSidebar handles filters, leaderboard model, shortest paths, an
 
     // Color mode sync, title & FTS5 search, raw category filter, and structural class mask presets
     auto* search_edit = findLineEditByPlaceholder(sidebar, QStringLiteral("Search articles"));
-    auto* fts_btn = findButtonByText<QPushButton>(sidebar, QStringLiteral("Full-Text (FTS5)"));
-    auto* title_btn = findButtonByText<QPushButton>(sidebar, QStringLiteral("Title"));
+    auto* fts_btn = findButtonByText<QPushButton>(sidebar, QStringLiteral("Full Text"));
+    auto* title_btn = findButtonByText<QPushButton>(sidebar, QStringLiteral("Titles"));
     auto* exec_search_btn = findButtonByText<QPushButton>(sidebar, QStringLiteral("Search"));
     REQUIRE(search_edit != nullptr);
     REQUIRE(fts_btn != nullptr);
@@ -484,6 +711,18 @@ TEST_CASE("ControlSidebar handles filters, leaderboard model, shortest paths, an
     REQUIRE(leaderboard != nullptr);
     REQUIRE(leaderboard->model() != nullptr);
     CHECK(leaderboard->model()->rowCount() == 22);
+    CHECK(leaderboard->model()->headerData(0, Qt::Horizontal, Qt::DisplayRole).toString() ==
+          QStringLiteral("Article"));
+    CHECK(leaderboard->model()->headerData(1, Qt::Horizontal, Qt::DisplayRole).toString() ==
+          QStringLiteral("Links"));
+    CHECK(leaderboard->model()->headerData(2, Qt::Horizontal, Qt::DisplayRole).toString() ==
+          QStringLiteral("PR"));
+    CHECK(leaderboard->horizontalHeader()->sectionResizeMode(0) == QHeaderView::Stretch);
+    CHECK(leaderboard->horizontalHeader()->sectionResizeMode(1) == QHeaderView::Fixed);
+    CHECK(leaderboard->horizontalHeader()->sectionResizeMode(2) == QHeaderView::Fixed);
+    CHECK(leaderboard->horizontalHeader()->sectionSize(1) == 54);
+    CHECK(leaderboard->horizontalHeader()->sectionSize(2) == 58);
+    CHECK(leaderboard->textElideMode() == Qt::ElideRight);
 
     leaderboard->sortByColumn(1, Qt::DescendingOrder);
     CHECK(leaderboard->model()->index(0, 1).data(Qt::DisplayRole).toString() == QStringLiteral("8"));
@@ -491,6 +730,8 @@ TEST_CASE("ControlSidebar handles filters, leaderboard model, shortest paths, an
     leaderboard->sortByColumn(2, Qt::DescendingOrder);
     CHECK(leaderboard->model()->index(0, 0).data(Qt::DisplayRole).toString() ==
           QStringLiteral("Gamma Quantum"));
+    CHECK(leaderboard->model()->index(0, 2).data(Qt::DisplayRole).toString() ==
+          QStringLiteral("20.00%"));
 
     auto* leaderboard_cat = leaderboard->parentWidget()->findChild<QComboBox*>();
     REQUIRE(leaderboard_cat != nullptr);
@@ -667,16 +908,153 @@ TEST_CASE("MainWindow loads dataset, switches all 8 themes, modes, and ego view 
     CHECK(left_stack->currentWidget() == sidebar);
 
     CHECK(viewport->viewMode() == wiki::ui::graph::ViewMode::GlobalMap);
+    CHECK(viewport->egoSpringEnabled());
+    CHECK(spring_btn->isChecked());
     CHECK_FALSE(spring_btn->isEnabled());
 
+    // Clicking Ego View without a selected node must stay in GlobalMap, revert the toggle,
+    // keep Ego Spring disabled, and show a status bar hint.
+    ego_btn->click();
+    CHECK(viewport->viewMode() == wiki::ui::graph::ViewMode::GlobalMap);
+    CHECK_FALSE(ego_btn->isChecked());
+    CHECK_FALSE(spring_btn->isEnabled());
+    CHECK(window.statusBar()->currentMessage().contains(QStringLiteral("Select an article node")));
+
+    // Select a node before activating Local Ego View.
+    viewport->setSelectedNode(0u, false);
     ego_btn->click();
     CHECK(viewport->viewMode() == wiki::ui::graph::ViewMode::LocalEgo);
+    CHECK(ego_btn->isChecked());
     CHECK(spring_btn->isEnabled());
+    CHECK(spring_btn->isChecked());
+    CHECK(viewport->egoSpringEnabled());
 
     spring_btn->click();
+    CHECK_FALSE(spring_btn->isChecked());
+    CHECK_FALSE(viewport->egoSpringEnabled());
+
+    spring_btn->click();
+    CHECK(spring_btn->isChecked());
     CHECK(viewport->egoSpringEnabled());
 
     ego_btn->click();
     CHECK(viewport->viewMode() == wiki::ui::graph::ViewMode::GlobalMap);
+    CHECK_FALSE(ego_btn->isChecked());
     CHECK_FALSE(spring_btn->isEnabled());
+}
+
+TEST_CASE("ThemedComboBox renders drop-down chevron with active and disabled theme colors", "[ui][theme]") {
+    const auto fonts = ensureUiTestAppAndFonts();
+    const auto palette = wiki::ui::theme::ThemePalette::obsidianDark();
+
+    wiki::ui::theme::ThemedComboBox combo;
+    combo.setStyleSheet(palette.buildApplicationQss(fonts.sans_family, fonts.mono_family));
+    combo.addItems({QStringLiteral("Obsidian Dark"), QStringLiteral("Crisp Daylight")});
+    combo.setArrowColors(palette.text_secondary, palette.text_muted);
+    combo.resize(180, 32);
+
+    const QPixmap enabled_pm = combo.grab();
+    REQUIRE_FALSE(enabled_pm.isNull());
+    CHECK(enabled_pm.size() == QSize(180, 32));
+
+    const QImage enabled_img = enabled_pm.toImage();
+    bool saw_chevron_pixel = false;
+    for (int y = 6; y < enabled_img.height() - 6 && !saw_chevron_pixel; ++y) {
+        for (int x = enabled_img.width() - 26; x < enabled_img.width() - 2; ++x) {
+            const QColor px = enabled_img.pixelColor(x, y);
+            if (px != palette.panel_bg && px != palette.border && px != palette.input_bg) {
+                saw_chevron_pixel = true;
+                break;
+            }
+        }
+    }
+    CHECK(saw_chevron_pixel);
+
+    combo.setEnabled(false);
+    const QPixmap disabled_pm = combo.grab();
+    REQUIRE_FALSE(disabled_pm.isNull());
+    CHECK(disabled_pm.toImage() != enabled_img);
+}
+
+TEST_CASE("doc://1050 hyperlink navigation works end-to-end in ArticleReader and Wikipedia Race", "[ui][reader][race]") {
+    const auto fonts = ensureUiTestAppAndFonts();
+    ScopedTempDir tmp("wiki_ui_doc1050");
+    auto fixture = buildDoc1050Dataset(tmp.path());
+
+    SECTION("Clicking rendered doc://1050 anchor in ArticleReader emits articleLinkActivated(1050)") {
+        wiki::ui::reader::ArticleReader reader(fonts);
+        reader.setDataset(&fixture.store, &fixture.db);
+        reader.applyTheme(wiki::ui::theme::ThemePalette::obsidianDark());
+        reader.resize(640, 480);
+        reader.show();
+
+        std::vector<std::uint32_t> activated;
+        QObject::connect(
+            &reader,
+            &wiki::ui::reader::ArticleReader::articleLinkActivated,
+            [&](std::uint32_t doc_id) { activated.push_back(doc_id); });
+
+        reader.displayArticle(0u, true);
+        auto* browser = reader.findChild<QTextBrowser*>();
+        REQUIRE(browser != nullptr);
+
+        clickRenderedHyperlink(browser, QStringLiteral("Article 1050"), QStringLiteral("doc://1050"));
+        REQUIRE(activated.size() == 1u);
+        CHECK(activated.front() == 1050u);
+
+        // Verify alternative doc:// URL forms too.
+        emit browser->anchorClicked(QUrl(QStringLiteral("doc://0")));
+        emit browser->anchorClicked(QUrl(QStringLiteral("doc:///1050")));
+        emit browser->anchorClicked(QUrl(QStringLiteral("doc:///id/1050")));
+        emit browser->anchorClicked(QUrl(QStringLiteral("doc://id/1050")));
+        REQUIRE(activated.size() == 5u);
+        CHECK(activated[1] == 0u);
+        CHECK(activated[2] == 1050u);
+        CHECK(activated[3] == 1050u);
+        CHECK(activated[4] == 1050u);
+    }
+
+    SECTION("Clicking doc:// links inside MainWindow completes and wins a Wikipedia Race through doc://1050") {
+        wiki::ui::MainWindow window(fonts);
+        REQUIRE(window.loadDatasetDir(tmp.path()));
+        window.resize(1280, 800);
+        window.show();
+        QCoreApplication::processEvents();
+
+        auto* race_panel = window.findChild<wiki::ui::race::RacePanel*>();
+        auto* reader = window.findChild<wiki::ui::reader::ArticleReader*>();
+        REQUIRE(race_panel != nullptr);
+        REQUIRE(reader != nullptr);
+        auto* browser = reader->findChild<QTextBrowser*>();
+        REQUIRE(browser != nullptr);
+
+        std::uint64_t chosen_seed = 0u;
+        for (std::uint64_t seed = 1u; seed <= 100u; ++seed) {
+            if (race_panel->startRaceWithSeed(seed)) {
+                const auto& path = race_panel->optimalPath();
+                if (std::ranges::find(path, 1050u) != path.end()) {
+                    chosen_seed = seed;
+                    break;
+                }
+            }
+        }
+        REQUIRE(chosen_seed > 0u);
+        REQUIRE(race_panel->state() == wiki::ui::race::RaceState::Active);
+
+        const std::vector<wiki::core::DocId> opt = race_panel->optimalPath();
+        REQUIRE(opt.size() >= 4u);
+        CHECK(reader->currentDocId() == opt.front());
+
+        for (std::size_t i = 1u; i < opt.size(); ++i) {
+            const wiki::core::DocId next_id = opt[i];
+            const QString link_text = QStringLiteral("Article %1").arg(next_id);
+            const QString href = QStringLiteral("doc://%1").arg(next_id);
+            clickRenderedHyperlink(browser, link_text, href);
+            CHECK(reader->currentDocId() == next_id);
+        }
+
+        CHECK(race_panel->state() == wiki::ui::race::RaceState::Won);
+        CHECK(race_panel->clickCount() == race_panel->parDistance());
+        CHECK(race_panel->playerTrail() == opt);
+    }
 }

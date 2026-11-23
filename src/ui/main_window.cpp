@@ -10,6 +10,7 @@
 #include "ui/reader/article_reader.hpp"
 #include "ui/sidebar/control_sidebar.hpp"
 #include "ui/theme/icon_loader.hpp"
+#include "ui/theme/themed_widgets.hpp"
 
 #include <QApplication>
 #include <QButtonGroup>
@@ -109,7 +110,7 @@ struct MainWindow::Impl {
     QToolButton* toggle_right_btn = nullptr;
     QToolButton* explore_mode_btn = nullptr;
     QToolButton* race_mode_btn = nullptr;
-    QComboBox* theme_combo = nullptr;
+    theme::ThemedComboBox* theme_combo = nullptr;
     QToolButton* load_theme_btn = nullptr;
     QToolButton* open_dataset_btn = nullptr;
     QToolButton* reset_view_btn = nullptr;
@@ -217,7 +218,7 @@ struct MainWindow::Impl {
 
         toolbar->addSeparator();
 
-        theme_combo = new QComboBox(toolbar);
+        theme_combo = new theme::ThemedComboBox(toolbar);
         for (const auto& built_in : theme::ThemePalette::builtInThemes()) {
             theme_combo->addItem(built_in.name);
         }
@@ -264,7 +265,7 @@ struct MainWindow::Impl {
             QStringLiteral("Ego Spring"),
             QStringLiteral("Toggle Ego Spring relaxation"),
             true,
-            false);
+            true);
         ego_spring_btn->setEnabled(false);
         toolbar->addWidget(ego_spring_btn);
     }
@@ -368,12 +369,46 @@ struct MainWindow::Impl {
         });
 
         QObject::connect(ego_view_btn, &QToolButton::toggled, owner, [this](bool enabled) {
+            if (enabled) {
+                const core::DocId selected =
+                    (viewport != nullptr) ? viewport->selectedNode() : core::kInvalidDocId;
+                const bool has_valid_selection =
+                    store.isLoaded() && selected != core::kInvalidDocId &&
+                    store.graph().validDoc(selected);
+                if (!has_valid_selection) {
+                    if (ego_view_btn != nullptr) {
+                        const QSignalBlocker blocker(ego_view_btn);
+                        ego_view_btn->setChecked(false);
+                    }
+                    if (viewport != nullptr) {
+                        viewport->setViewMode(graph::ViewMode::GlobalMap);
+                    }
+                    if (ego_spring_btn != nullptr) {
+                        ego_spring_btn->setEnabled(false);
+                    }
+                    const QString hint = QStringLiteral(
+                        "Select an article node on the graph or via the sidebar before "
+                        "switching to Local Ego View.");
+                    owner->statusBar()->showMessage(hint, 5000);
+                    if (owner->isVisible()) {
+                        QMessageBox::information(
+                            owner, QStringLiteral("Local Ego View"), hint);
+                    }
+                    updateOverlayLegend();
+                    return;
+                }
+            }
+
             if (viewport != nullptr) {
                 viewport->setViewMode(
                     enabled ? graph::ViewMode::LocalEgo : graph::ViewMode::GlobalMap);
             }
             if (ego_spring_btn != nullptr) {
                 ego_spring_btn->setEnabled(enabled);
+                if (enabled && viewport != nullptr) {
+                    const QSignalBlocker spring_blocker(ego_spring_btn);
+                    ego_spring_btn->setChecked(viewport->egoSpringEnabled());
+                }
             }
             updateOverlayLegend();
         });
@@ -896,7 +931,10 @@ struct MainWindow::Impl {
             ego_view_btn->setIcon(theme::IconLoader::tintedIcon("orbit", fg, 16));
         }
         if (ego_spring_btn != nullptr) {
-            ego_spring_btn->setIcon(theme::IconLoader::tintedIcon("sliders-horizontal", fg, 16));
+            ego_spring_btn->setIcon(theme::IconLoader::tintedIcon("atom", fg, 16));
+        }
+        if (theme_combo != nullptr) {
+            theme_combo->setArrowColors(palette.text_secondary, palette.text_muted);
         }
     }
 
@@ -1033,12 +1071,23 @@ bool MainWindow::loadDatasetDir(const std::filesystem::path& data_dir) {
     const auto& graph = impl_->store.graph();
 
     if (impl_->viewport != nullptr) {
+        impl_->viewport->setViewMode(graph::ViewMode::GlobalMap);
         impl_->viewport->setInteractionLocked(false);
         impl_->viewport->setStructuralClassMask(0x7Fu);
         impl_->viewport->setCategoryFilter(-1);
         impl_->viewport->setHighlightSubset({});
         impl_->viewport->setHighlightPath({}, {});
         impl_->viewport->setDataset(&impl_->store);
+    }
+    if (impl_->ego_view_btn != nullptr) {
+        const QSignalBlocker blocker(impl_->ego_view_btn);
+        impl_->ego_view_btn->setChecked(false);
+    }
+    if (impl_->ego_spring_btn != nullptr) {
+        const QSignalBlocker blocker(impl_->ego_spring_btn);
+        impl_->ego_spring_btn->setChecked(
+            impl_->viewport != nullptr ? impl_->viewport->egoSpringEnabled() : true);
+        impl_->ego_spring_btn->setEnabled(false);
     }
     if (impl_->control_sidebar != nullptr) {
         impl_->control_sidebar->setDataset(&impl_->store, &impl_->db);

@@ -173,13 +173,13 @@ QToolBar {
     border: none;
     border-bottom: 1px solid {{border}};
     spacing: 6px;
-    padding: 4px 8px;
+    padding: 6px 10px;
 }
 
 QToolBar::separator {
     background-color: {{border}};
     width: 1px;
-    margin: 4px 4px;
+    margin: 5px 6px;
 }
 
 QLineEdit {
@@ -187,7 +187,7 @@ QLineEdit {
     color: {{text_primary}};
     border: 1px solid {{border}};
     border-radius: 5px;
-    padding: 5px 9px;
+    padding: 6px 10px;
     selection-background-color: {{selection_bg}};
     selection-color: {{text_primary}};
 }
@@ -216,7 +216,7 @@ QPushButton {
     color: {{text_primary}};
     border: 1px solid {{border}};
     border-radius: 5px;
-    padding: 5px 12px;
+    padding: 6px 12px;
     font-weight: 500;
 }
 
@@ -258,7 +258,7 @@ QToolButton {
     color: {{text_primary}};
     border: 1px solid transparent;
     border-radius: 5px;
-    padding: 4px 6px;
+    padding: 5px 8px;
 }
 
 QToolButton:hover {
@@ -288,7 +288,7 @@ QToolButton[accordion="true"] {
     color: {{text_secondary}};
     border: none;
     border-radius: 4px;
-    padding: 5px 4px;
+    padding: 6px 6px;
     font-weight: 600;
     text-align: left;
 }
@@ -320,7 +320,7 @@ QComboBox {
     color: {{text_primary}};
     border: 1px solid {{border}};
     border-radius: 5px;
-    padding: 4px 24px 4px 8px;
+    padding: 5px 28px 5px 10px;
 }
 
 QComboBox:hover {
@@ -331,14 +331,33 @@ QComboBox:focus {
     border: 1px solid {{accent}};
 }
 
+QComboBox:disabled {
+    background-color: {{panel_bg}};
+    color: {{text_muted}};
+    border: 1px solid {{border}};
+}
+
 QComboBox::drop-down {
     subcontrol-origin: padding;
     subcontrol-position: top right;
-    width: 20px;
+    width: 24px;
     border-left: 1px solid {{border}};
     background-color: {{panel_bg}};
-    border-top-right-radius: 5px;
-    border-bottom-right-radius: 5px;
+    border-top-right-radius: 4px;
+    border-bottom-right-radius: 4px;
+}
+
+QComboBox::down-arrow {
+    image: none;
+    width: 0px;
+    height: 0px;
+}
+
+QComboBox QLineEdit {
+    border: none;
+    padding: 0px;
+    margin: 0px;
+    background-color: transparent;
 }
 
 QComboBox QAbstractItemView {
@@ -387,7 +406,7 @@ QListView {
 }
 
 QListView::item {
-    padding: 5px 8px;
+    padding: 6px 10px;
     border-bottom: 1px solid {{subtle_divider}};
 }
 
@@ -410,7 +429,7 @@ QTreeView {
 }
 
 QTreeView::item {
-    padding: 4px 6px;
+    padding: 5px 8px;
 }
 
 QTreeView::item:hover {
@@ -435,7 +454,7 @@ QTableView {
 }
 
 QTableView::item {
-    padding: 3px 6px;
+    padding: 4px 6px;
 }
 
 QTableView::item:hover {
@@ -463,8 +482,8 @@ QTabBar::tab {
     border-bottom: none;
     border-top-left-radius: 5px;
     border-top-right-radius: 5px;
-    padding: 5px 10px;
-    margin-right: 2px;
+    padding: 6px 10px;
+    margin-right: 3px;
 }
 
 QTabBar::tab:hover {
@@ -485,7 +504,7 @@ QHeaderView::section {
     border: none;
     border-bottom: 1px solid {{border}};
     border-right: 1px solid {{border}};
-    padding: 4px 8px;
+    padding: 5px 6px;
     font-weight: 600;
 }
 
@@ -494,7 +513,7 @@ QTextBrowser {
     color: {{text_primary}};
     border: 1px solid {{border}};
     border-radius: 5px;
-    padding: 8px;
+    padding: 10px 12px;
     selection-background-color: {{selection_bg}};
     selection-color: {{text_primary}};
 }

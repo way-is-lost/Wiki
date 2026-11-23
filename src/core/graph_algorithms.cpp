@@ -762,8 +762,11 @@ void placeDetachedSideGallery(
     std::vector<DocId>& outer_ring_orphans,
     std::vector<std::vector<DocId>>& outer_pockets,
     std::span<const NodeMeta> meta,
+    std::uint32_t seed,
     std::span<Vec2f> coords) {
-    // Detached vertical grid/tray on the right: x in [1.20, 1.34], y in [-0.55, +0.55].
+    // Organic crescent archipelago on the right (+x) side of the LCC unit disk:
+    // 1. Isolated singletons (DeadEndOrphan / DisguisedDeadEndOrphan) scatter along
+    //    angle in [-0.72, +0.72] rad, radius r in [1.14, 1.38], gently clustered by category.
     if (!outer_ring_orphans.empty()) {
         std::ranges::sort(outer_ring_orphans, [&meta](DocId a, DocId b) noexcept {
             const std::uint8_t ca = (a < meta.size()) ? meta[a].primary_category_id : 0u;
@@ -774,70 +777,122 @@ void placeDetachedSideGallery(
             return a < b;
         });
 
-        const std::size_t k_count = outer_ring_orphans.size();
-        const std::size_t cols = std::max<std::size_t>(
-            1u, static_cast<std::size_t>(
-                    std::round(std::sqrt(static_cast<double>(k_count) * (0.14 / 1.10)))));
-        const std::size_t rows = (k_count + cols - 1u) / cols;
+        constexpr float kMinSingletonR = 1.14f;
+        constexpr float kSpanSingletonR = 0.24f;  // [1.14f, 1.38f]
+        constexpr float kMaxSingletonAngle = 0.72f;
 
+        const std::size_t k_count = outer_ring_orphans.size();
         for (std::size_t i = 0u; i < k_count; ++i) {
-            const std::size_t row = i / cols;
-            const std::size_t col = i % cols;
-            const float x = (cols == 1u)
-                                ? 1.27f
-                                : (1.20f + 0.14f * (static_cast<float>(col) /
-                                                    static_cast<float>(cols - 1u)));
-            const float y = (rows == 1u)
-                                ? 0.0f
-                                : (-0.55f + 1.10f * (static_cast<float>(row) /
-                                                     static_cast<float>(rows - 1u)));
-            coords[outer_ring_orphans[i]] = Vec2f{x, y};
+            const DocId doc_id = outer_ring_orphans[i];
+            const std::uint8_t cat_id =
+                (doc_id < meta.size()) ? meta[doc_id].primary_category_id : 0u;
+
+            std::uint64_t rng_state =
+                ((static_cast<std::uint64_t>(doc_id) + 1ULL) * 0x9e3779b97f4a7c15ULL) ^
+                ((static_cast<std::uint64_t>(i) + 1ULL) * 0xbf58476d1ce4e5b9ULL) ^
+                ((static_cast<std::uint64_t>(cat_id) + 1ULL) * 0x94d049bb133111ebULL) ^
+                static_cast<std::uint64_t>(seed);
+            (void)splitMix64(rng_state);
+
+            const float u_a1 = randomUnitFloat(rng_state);
+            const float u_a2 = randomUnitFloat(rng_state);
+            const float u_r = randomUnitFloat(rng_state);
+
+            float angle = 0.0f;
+            if (cat_id == 0u) {
+                // Uncategorized isolates spread softly across the crescent [-0.68, +0.68].
+                angle = (0.70f * u_a1 + 0.30f * u_a2 - 0.5f) * 1.36f;
+            } else {
+                const std::uint8_t cat_slot =
+                    static_cast<std::uint8_t>((cat_id - 1u) % 12u);
+                const float cat_center =
+                    (static_cast<float>(cat_slot) / 11.0f - 0.5f) * 1.08f;
+                // Smooth symmetric triangular jitter in [-0.18, +0.18] -> total in [-0.72, +0.72].
+                const float jitter = (u_a1 + u_a2 - 1.0f) * 0.18f;
+                angle = std::clamp(
+                    cat_center + jitter, -kMaxSingletonAngle, kMaxSingletonAngle);
+            }
+
+            const float r = kMinSingletonR + kSpanSingletonR * u_r;
+            coords[doc_id] = Vec2f{r * std::cos(angle), r * std::sin(angle)};
         }
     }
 
-    // Second detached vertical column further right: x in [1.45, 1.60], y in [-0.65, +0.65].
+    // 2. Small non-LCC connected components (>1 nodes) form compact peripheral pockets
+    //    along angle in [-0.85, +0.85] rad, center_r in [1.44, 1.58], pocket_r <= 0.035.
     if (!outer_pockets.empty()) {
-        std::ranges::sort(outer_pockets, [](const auto& a, const auto& b) noexcept {
-            if (a.size() != b.size()) {
-                return a.size() > b.size();
+        auto dominantCategory = [&meta](const std::vector<DocId>& comp) noexcept -> std::uint8_t {
+            if (comp.empty()) {
+                return 0u;
             }
-            return a.front() < b.front();
-        });
+            const DocId head = comp.front();
+            return (head < meta.size()) ? meta[head].primary_category_id : 0u;
+        };
+
+        std::ranges::sort(
+            outer_pockets, [&dominantCategory](const auto& a, const auto& b) noexcept {
+                const std::uint8_t ca = dominantCategory(a);
+                const std::uint8_t cb = dominantCategory(b);
+                if (ca != cb) {
+                    return ca < cb;
+                }
+                if (a.size() != b.size()) {
+                    return a.size() > b.size();
+                }
+                return a.front() < b.front();
+            });
+
+        constexpr float kMinPocketR = 1.44f;
+        constexpr float kSpanPocketR = 0.14f;  // [1.44f, 1.58f]
+        constexpr float kMaxPocketArc = 0.85f;
+        constexpr float kMaxLocalPocketR = 0.035f;
 
         const std::size_t m_count = outer_pockets.size();
-        const std::size_t cols = std::max<std::size_t>(
-            1u, static_cast<std::size_t>(
-                    std::round(std::sqrt(static_cast<double>(m_count) * (0.15 / 1.30)))));
-        const std::size_t rows = (m_count + cols - 1u) / cols;
-
-        const float dx_grid =
-            (cols > 1u) ? (0.15f / static_cast<float>(cols - 1u)) : 0.15f;
-        const float dy_grid =
-            (rows > 1u) ? (1.30f / static_cast<float>(rows)) : 1.30f;
-        const float max_cell_r = 0.38f * std::min(dx_grid, dy_grid);
-
         for (std::size_t p_idx = 0u; p_idx < m_count; ++p_idx) {
             const auto& comp = outer_pockets[p_idx];
-            const std::size_t row = p_idx / cols;
-            const std::size_t col = p_idx % cols;
+            if (comp.empty()) {
+                continue;
+            }
+            const DocId rep_id = comp.front();
+            const std::uint8_t cat_id = dominantCategory(comp);
 
-            const float cx = (cols == 1u)
-                                 ? 1.525f
-                                 : (1.45f + 0.15f * (static_cast<float>(col) /
-                                                     static_cast<float>(cols - 1u)));
-            const float cy = (rows == 1u)
-                                 ? 0.0f
-                                 : (-0.65f + 1.30f * ((static_cast<float>(row) + 0.5f) /
-                                                      static_cast<float>(rows)));
+            std::uint64_t rng_state =
+                ((static_cast<std::uint64_t>(rep_id) + 1ULL) * 0x9e3779b97f4a7c15ULL) ^
+                ((static_cast<std::uint64_t>(p_idx) + 1ULL) * 0xbf58476d1ce4e5b9ULL) ^
+                ((static_cast<std::uint64_t>(cat_id) + 1ULL) * 0x94d049bb133111ebULL) ^
+                (static_cast<std::uint64_t>(seed) ^ 0x517cc1b727220a95ULL);
+            (void)splitMix64(rng_state);
+
+            const float u_ang = randomUnitFloat(rng_state);
+            const float u_rad = randomUnitFloat(rng_state);
+            const float phase = 2.0f * kPi * randomUnitFloat(rng_state);
+
+            float center_angle = 0.0f;
+            if (m_count == 1u) {
+                center_angle = (u_ang - 0.5f) * 1.30f;
+            } else {
+                const float slot_t =
+                    (static_cast<float>(p_idx) + 0.5f) / static_cast<float>(m_count);
+                const float base_angle = (slot_t - 0.5f) * 1.56f;
+                const float max_jitter =
+                    std::min(0.14f, 1.56f / static_cast<float>(m_count));
+                const float jitter = (u_ang - 0.5f) * max_jitter;
+                center_angle =
+                    std::clamp(base_angle + jitter, -kMaxPocketArc, kMaxPocketArc);
+            }
+
+            const float center_r = kMinPocketR + kSpanPocketR * u_rad;
+            const float cx = center_r * std::cos(center_angle);
+            const float cy = center_r * std::sin(center_angle);
 
             const float pocket_r = std::min(
-                {0.035f, max_cell_r, 0.012f * std::sqrt(static_cast<float>(comp.size()))});
+                kMaxLocalPocketR, 0.011f * std::sqrt(static_cast<float>(comp.size())));
 
             for (std::size_t j = 0u; j < comp.size(); ++j) {
                 const float local_frac =
                     (static_cast<float>(j) + 0.5f) / static_cast<float>(comp.size());
                 const float lr = pocket_r * std::sqrt(local_frac);
-                const float la = static_cast<float>(j) * kGoldenAngle;
+                const float la = phase + static_cast<float>(j) * kGoldenAngle;
                 coords[comp[j]] = Vec2f{cx + lr * std::cos(la), cy + lr * std::sin(la)};
             }
         }
@@ -1694,8 +1749,8 @@ std::vector<Vec2f> computeGlobalLayout(
         normalizeLccOrganic(lcc_nodes, pos, coords);
     }
 
-    // Stage 3b: Place DeadEndOrphan/DisguisedDeadEndOrphan & OrphanGroup in detached right columns.
-    placeDetachedSideGallery(outer_ring_orphans, outer_pockets, meta, coords);
+    // Stage 3b: Place DeadEndOrphan/DisguisedDeadEndOrphan & OrphanGroup in organic crescent archipelago.
+    placeDetachedSideGallery(outer_ring_orphans, outer_pockets, meta, params.seed, coords);
 
     return coords;
 }

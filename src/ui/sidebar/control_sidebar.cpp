@@ -7,6 +7,7 @@
 #include "storage/article_database.hpp"
 #include "storage/mapped_graph_store.hpp"
 #include "ui/theme/icon_loader.hpp"
+#include "ui/theme/themed_widgets.hpp"
 
 #include <QAbstractItemView>
 #include <QAbstractTableModel>
@@ -241,7 +242,9 @@ public:
                 case kColInDegree:
                     return QString::number(meta.in_degree);
                 case kColPageRank:
-                    return toQString(std::format("{:.5f}", meta.pagerank_score));
+                    return QString::number(
+                               static_cast<double>(meta.pagerank_score) * 100.0, 'f', 2) +
+                           QLatin1Char('%');
                 default:
                     return {};
             }
@@ -254,13 +257,13 @@ public:
         }
         if (role == Qt::ToolTipRole) {
             return toQString(std::format(
-                "{} | {} | {} | In: {} | Out: {} | PR: {:.6f}",
+                "{} | {} | {} | In: {} | Out: {} | PR: {:.3f}%",
                 title,
                 core::structuralClassName(meta.structuralClassEnum()),
                 core::categoryName(meta.primary_category_id),
                 meta.in_degree,
                 meta.out_degree,
-                meta.pagerank_score));
+                static_cast<double>(meta.pagerank_score) * 100.0));
         }
         if (role == Qt::UserRole) {
             return static_cast<quint32>(doc_id);
@@ -275,11 +278,11 @@ public:
         if (role == Qt::DisplayRole) {
             switch (section) {
                 case kColTitle:
-                    return QStringLiteral("Title");
+                    return QStringLiteral("Article");
                 case kColInDegree:
-                    return QStringLiteral("In-Degree");
+                    return QStringLiteral("Links");
                 case kColPageRank:
-                    return QStringLiteral("PageRank");
+                    return QStringLiteral("PR");
                 default:
                     return {};
             }
@@ -419,16 +422,16 @@ struct ControlSidebar::Impl {
     QPushButton* search_exec_btn = nullptr;
     QLabel* search_status_label = nullptr;
     QListWidget* results_list = nullptr;
-    QComboBox* leaderboard_cat_combo = nullptr;
+    theme::ThemedComboBox* leaderboard_cat_combo = nullptr;
     QTableView* leaderboard_view = nullptr;
     LeaderboardModel* leaderboard_model = nullptr;
 
     // Tab 2: Filters
-    QComboBox* color_mode_combo = nullptr;
-    QComboBox* sizing_mode_combo = nullptr;
+    theme::ThemedComboBox* color_mode_combo = nullptr;
+    theme::ThemedComboBox* sizing_mode_combo = nullptr;
     std::array<QCheckBox*, core::kStructuralClassCount> class_checks{};
-    QComboBox* primary_cat_combo = nullptr;
-    QComboBox* raw_cat_combo = nullptr;
+    theme::ThemedComboBox* primary_cat_combo = nullptr;
+    theme::ThemedComboBox* raw_cat_combo = nullptr;
     QPushButton* raw_cat_apply_btn = nullptr;
     QPushButton* raw_cat_clear_btn = nullptr;
     QLabel* raw_cat_status_label = nullptr;
@@ -500,11 +503,13 @@ struct ControlSidebar::Impl {
         auto* mode_group = new QButtonGroup(tab);
         mode_group->setExclusive(true);
 
-        title_mode_btn = new QPushButton(QStringLiteral("Title"), tab);
+        title_mode_btn = new QPushButton(QStringLiteral("Titles"), tab);
+        title_mode_btn->setToolTip(QStringLiteral("Search article titles (prefix & substring)"));
         title_mode_btn->setCheckable(true);
         title_mode_btn->setChecked(true);
 
-        fts_mode_btn = new QPushButton(QStringLiteral("Full-Text (FTS5)"), tab);
+        fts_mode_btn = new QPushButton(QStringLiteral("Full Text"), tab);
+        fts_mode_btn->setToolTip(QStringLiteral("Full-text search across article bodies (FTS5)"));
         fts_mode_btn->setCheckable(true);
 
         mode_group->addButton(title_mode_btn);
@@ -534,7 +539,7 @@ struct ControlSidebar::Impl {
             cat_row->setSpacing(6);
             auto* cat_lbl = new QLabel(QStringLiteral("Category"), leaderboard_sec->bodyWidget());
             cat_lbl->setProperty("secondary", true);
-            leaderboard_cat_combo = new QComboBox(leaderboard_sec->bodyWidget());
+            leaderboard_cat_combo = new theme::ThemedComboBox(leaderboard_sec->bodyWidget());
             leaderboard_cat_combo->addItem(QStringLiteral("All Categories"), -1);
             for (std::uint8_t c = 0u; c < static_cast<std::uint8_t>(core::kTopCategoryCount); ++c) {
                 leaderboard_cat_combo->addItem(
@@ -551,15 +556,18 @@ struct ControlSidebar::Impl {
             leaderboard_view->setSelectionBehavior(QAbstractItemView::SelectRows);
             leaderboard_view->setSelectionMode(QAbstractItemView::SingleSelection);
             leaderboard_view->setEditTriggers(QAbstractItemView::NoEditTriggers);
+            leaderboard_view->setWordWrap(false);
+            leaderboard_view->setTextElideMode(Qt::ElideRight);
             leaderboard_view->verticalHeader()->setVisible(false);
-            leaderboard_view->verticalHeader()->setDefaultSectionSize(22);
-            leaderboard_view->horizontalHeader()->setStretchLastSection(false);
-            leaderboard_view->horizontalHeader()->setSectionResizeMode(
-                kColTitle, QHeaderView::Stretch);
-            leaderboard_view->horizontalHeader()->setSectionResizeMode(
-                kColInDegree, QHeaderView::ResizeToContents);
-            leaderboard_view->horizontalHeader()->setSectionResizeMode(
-                kColPageRank, QHeaderView::ResizeToContents);
+            leaderboard_view->verticalHeader()->setDefaultSectionSize(24);
+            QHeaderView* header = leaderboard_view->horizontalHeader();
+            header->setStretchLastSection(false);
+            header->setMinimumSectionSize(36);
+            header->setSectionResizeMode(kColTitle, QHeaderView::Stretch);
+            header->setSectionResizeMode(kColInDegree, QHeaderView::Fixed);
+            header->setSectionResizeMode(kColPageRank, QHeaderView::Fixed);
+            header->resizeSection(kColInDegree, 54);
+            header->resizeSection(kColPageRank, 58);
             leaderboard_view->setSortingEnabled(true);
             leaderboard_view->sortByColumn(kColInDegree, Qt::DescendingOrder);
             leaderboard_view->setMinimumHeight(180);
@@ -679,7 +687,7 @@ struct ControlSidebar::Impl {
             color_row->setSpacing(6);
             auto* color_lbl = new QLabel(QStringLiteral("Color Mode"), visual_sec->bodyWidget());
             color_lbl->setProperty("secondary", true);
-            color_mode_combo = new QComboBox(visual_sec->bodyWidget());
+            color_mode_combo = new theme::ThemedComboBox(visual_sec->bodyWidget());
             color_mode_combo->addItem(
                 QStringLiteral("Community"),
                 static_cast<int>(graph::ColorMode::Community));
@@ -700,7 +708,7 @@ struct ControlSidebar::Impl {
             size_row->setSpacing(6);
             auto* size_lbl = new QLabel(QStringLiteral("Node Sizing"), visual_sec->bodyWidget());
             size_lbl->setProperty("secondary", true);
-            sizing_mode_combo = new QComboBox(visual_sec->bodyWidget());
+            sizing_mode_combo = new theme::ThemedComboBox(visual_sec->bodyWidget());
             sizing_mode_combo->addItem(
                 QStringLiteral("Degree-Scaled"),
                 static_cast<int>(graph::NodeSizingMode::DegreeScaled));
@@ -759,7 +767,7 @@ struct ControlSidebar::Impl {
             top_lbl->setProperty("secondary", true);
             cat_sec->bodyLayout()->addWidget(top_lbl);
 
-            primary_cat_combo = new QComboBox(cat_sec->bodyWidget());
+            primary_cat_combo = new theme::ThemedComboBox(cat_sec->bodyWidget());
             primary_cat_combo->addItem(QStringLiteral("All Categories"), -1);
             for (std::uint8_t c = 0u; c < static_cast<std::uint8_t>(core::kTopCategoryCount); ++c) {
                 primary_cat_combo->addItem(toQString(core::categoryName(c)), static_cast<int>(c));
@@ -771,7 +779,7 @@ struct ControlSidebar::Impl {
             raw_lbl->setProperty("secondary", true);
             cat_sec->bodyLayout()->addWidget(raw_lbl);
 
-            raw_cat_combo = new QComboBox(cat_sec->bodyWidget());
+            raw_cat_combo = new theme::ThemedComboBox(cat_sec->bodyWidget());
             raw_cat_combo->setEditable(true);
             raw_cat_combo->setInsertPolicy(QComboBox::NoInsert);
             if (raw_cat_combo->lineEdit() != nullptr) {
@@ -973,7 +981,7 @@ struct ControlSidebar::Impl {
             hop_table->setHorizontalHeaderLabels(
                 {QStringLiteral("Hop"), QStringLiteral("Count"), QStringLiteral("% Corpus")});
             hop_table->verticalHeader()->setVisible(false);
-            hop_table->verticalHeader()->setDefaultSectionSize(22);
+            hop_table->verticalHeader()->setDefaultSectionSize(24);
             hop_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
             hop_table->setSelectionBehavior(QAbstractItemView::SelectRows);
             hop_table->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -1094,6 +1102,18 @@ struct ControlSidebar::Impl {
         for (CollapsibleSection* sec : sections) {
             if (sec != nullptr) {
                 sec->setIconColor(secondary);
+            }
+        }
+        const std::array<theme::ThemedComboBox*, 5> themed_combos = {
+            leaderboard_cat_combo,
+            color_mode_combo,
+            sizing_mode_combo,
+            primary_cat_combo,
+            raw_cat_combo,
+        };
+        for (theme::ThemedComboBox* combo : themed_combos) {
+            if (combo != nullptr) {
+                combo->setArrowColors(secondary, muted);
             }
         }
     }
