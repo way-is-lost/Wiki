@@ -232,6 +232,11 @@ int main(int argc, char* argv[]) {
         opts.input_path,
         [&](wiki::etl::RawWikiPage&& page) -> bool {
             ++pass1_pages_seen;
+            if (pass1_pages_seen % 100000u == 0u) {
+                std::cout << "[Pass 1] Scanned " << pass1_pages_seen << " pages ("
+                          << canonical_titles.size() << " canonical articles, "
+                          << raw_redirects.size() << " redirects)..." << std::endl;
+            }
             if (page.ns == 14) {
                 ++category_pages_seen;
                 category_mapper.addCategoryPage(page.title, page.text);
@@ -406,6 +411,8 @@ int main(int argc, char* argv[]) {
     std::vector<PendingArticle> pending_batch;
     pending_batch.reserve(kConvertBatchSize);
     std::size_t uncommitted_rows = 0u;
+    std::size_t pass2_converted = 0u;
+    std::size_t next_pass2_report = 25000u;
     std::string db_error;
 
     auto flushBatch = [&]() -> bool {
@@ -471,6 +478,13 @@ int main(int argc, char* argv[]) {
         }
 
         pending_batch.clear();
+        pass2_converted += bsize;
+        while (pass2_converted >= next_pass2_report) {
+            std::cout << "[Pass 2] Converted "
+                      << std::min(pass2_converted, static_cast<std::size_t>(node_count))
+                      << '/' << node_count << " articles..." << std::endl;
+            next_pass2_report += 25000u;
+        }
         return true;
     };
 
@@ -523,6 +537,8 @@ int main(int argc, char* argv[]) {
     // -------------------------------------------------------------------------
     // Pass 3: CSR build, structural classification, PageRank, Louvain, layout
     // -------------------------------------------------------------------------
+    std::cout << "[Stage 3] Building CSR & classifying structural classes ("
+              << node_count << " nodes)..." << std::endl;
     const auto csr_start = std::chrono::steady_clock::now();
     const wiki::core::CsrBuildResult csr = csr_builder.build();
     const wiki::core::ClassificationOutput cls = wiki::core::classifyGraphStructure(
@@ -534,11 +550,13 @@ int main(int argc, char* argv[]) {
         csr.had_raw_links);
     const auto csr_end = std::chrono::steady_clock::now();
 
+    std::cout << "[Stage 3] Computing PageRank (" << csr.edge_count << " edges)..." << std::endl;
     const auto pr_start = std::chrono::steady_clock::now();
     const std::vector<float> pagerank = wiki::core::computePageRank(
         csr.node_count, csr.out_row_ptr, csr.out_col_idx);
     const auto pr_end = std::chrono::steady_clock::now();
 
+    std::cout << "[Stage 3] Detecting communities (Louvain/Leiden)..." << std::endl;
     const auto comm_start = std::chrono::steady_clock::now();
     const wiki::core::CommunityResult comms = wiki::core::detectCommunities(
         csr.node_count, csr.out_row_ptr, csr.out_col_idx, opts.seed);
@@ -560,6 +578,8 @@ int main(int argc, char* argv[]) {
         }
     }
 
+    std::cout << "[Stage 3] Computing ForceAtlas2 2D layout ("
+              << opts.layout_iters << " iters)..." << std::endl;
     const auto layout_start = std::chrono::steady_clock::now();
     wiki::core::LayoutParams layout_params;
     layout_params.iterations = opts.layout_iters;
@@ -568,6 +588,7 @@ int main(int argc, char* argv[]) {
         csr.node_count, csr.out_row_ptr, csr.out_col_idx, metas, layout_params);
     const auto layout_end = std::chrono::steady_clock::now();
 
+    std::cout << "[Stage 4] Writing graph.bin, layout.bin & rebuilding FTS5 index..." << std::endl;
     const auto write_start = std::chrono::steady_clock::now();
     const std::vector<wiki::core::DocId> sorted_title_order =
         wiki::core::buildSortedTitleOrder(csr.node_count, title_offsets, title_blob);

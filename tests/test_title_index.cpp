@@ -95,6 +95,7 @@ TEST_CASE("DefaultSearchRanker ranks exact, prefix, subword, and Damerau-Levensh
     const auto fixture = buildTitleFixture(titles, degs);
     const wiki::core::DefaultSearchRanker ranker(fixture.graph);
 
+    CHECK(ranker.memoryUsageBytes() > 0u);
     CHECK(ranker.findExactTitle("physics") == 0u);
     CHECK(ranker.findExactTitle("Albert_Einstein") == 3u);
     CHECK(ranker.findExactTitle("Nonexistent Page") == wiki::core::kInvalidDocId);

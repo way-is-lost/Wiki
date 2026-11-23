@@ -108,16 +108,6 @@ constexpr std::size_t kTopKPreindexLimit = 25000u;
     return deg_boost + pr_boost;
 }
 
-[[nodiscard]] std::pair<DocId, std::string_view> unpackTopKEntry(
-    std::string_view packed) noexcept {
-    DocId id = kInvalidDocId;
-    if (packed.size() < sizeof(DocId)) {
-        return {id, {}};
-    }
-    std::memcpy(&id, packed.data(), sizeof(DocId));
-    return {id, packed.substr(sizeof(DocId))};
-}
-
 }  // namespace
 
 std::string normalizeMediaWikiTitle(std::string_view raw) {
@@ -218,17 +208,19 @@ DefaultSearchRanker::DefaultSearchRanker(const CsrGraph& graph) : graph_(&graph)
     const std::span<const DocId> order = graph.sortedTitleOrder();
     const bool has_order = (order.size() == n);
 
-    const std::size_t top_k = std::min(n, kTopKPreindexLimit);
-    sorted_keys_.reserve((has_order ? n : 0u) + top_k);
-
     if (has_order) {
+        sorted_arena_.reserve(graph.titleBlob().size());
+        sorted_offsets_.reserve(n + 1u);
+        sorted_offsets_.push_back(0u);
         for (std::size_t i = 0u; i < n; ++i) {
-            sorted_keys_.push_back(normalizeSearchKey(graph.title(order[i])));
+            const std::string key = normalizeSearchKey(graph.title(order[i]));
+            sorted_arena_.append(key);
+            sorted_offsets_.push_back(static_cast<std::uint32_t>(sorted_arena_.size()));
         }
     }
 
-    // Build top-25k pre-index sorted by in_degree desc, pagerank desc, doc_id asc
-    // so subword and Damerau-Levenshtein<=2 scans remain strictly sub-2ms at full scale.
+    // Build flat cache-friendly top-25k popularity pre-index with precomputed bitmasks & boosts.
+    const std::size_t top_k_count = std::min(n, kTopKPreindexLimit);
     std::vector<DocId> ranked_docs(n);
     for (DocId id = 0u; id < graph.nodeCount(); ++id) {
         ranked_docs[id] = id;
@@ -246,35 +238,63 @@ DefaultSearchRanker::DefaultSearchRanker(const CsrGraph& graph) : graph_(&graph)
         return a < b;
     };
 
-    if (top_k < n) {
+    if (top_k_count < n) {
         std::ranges::partial_sort(
             ranked_docs.begin(),
-            ranked_docs.begin() + static_cast<std::ptrdiff_t>(top_k),
+            ranked_docs.begin() + static_cast<std::ptrdiff_t>(top_k_count),
             ranked_docs.end(),
             pop_cmp);
     } else {
         std::ranges::sort(ranked_docs, pop_cmp);
     }
 
-    for (std::size_t i = 0u; i < top_k; ++i) {
+    top_k_.reserve(top_k_count);
+    topk_arena_.reserve(top_k_count * 24u);
+    for (std::size_t i = 0u; i < top_k_count; ++i) {
         const DocId id = ranked_docs[i];
         const std::string key = normalizeSearchKey(graph.title(id));
-        std::string packed;
-        packed.resize(sizeof(DocId) + key.size());
-        std::memcpy(packed.data(), &id, sizeof(DocId));
-        if (!key.empty()) {
-            std::memcpy(packed.data() + sizeof(DocId), key.data(), key.size());
-        }
-        sorted_keys_.push_back(std::move(packed));
+        const std::uint32_t offset = static_cast<std::uint32_t>(topk_arena_.size());
+        topk_arena_.append(key);
+        const std::size_t capped_len = std::min<std::size_t>(
+            key.size(), static_cast<std::size_t>(std::numeric_limits<std::uint16_t>::max()));
+        TopKEntry entry{};
+        entry.id = id;
+        entry.boost = popularityBoost(graph.meta(id));
+        entry.offset = offset;
+        entry.char_mask = charMask(key);
+        entry.len = static_cast<std::uint16_t>(capped_len);
+        entry.has_space = key.contains(' ') ? 1u : 0u;
+        entry.first_char = key.empty() ? 0u : static_cast<std::uint8_t>(key[0]);
+        top_k_.push_back(entry);
     }
 }
 
 std::string_view DefaultSearchRanker::keyAtOrderIndex(std::size_t order_idx) const noexcept {
-    if (graph_ == nullptr || order_idx >= graph_->nodeCount() ||
-        order_idx >= sorted_keys_.size()) {
+    if (graph_ == nullptr || order_idx + 1u >= sorted_offsets_.size()) {
         return {};
     }
-    return sorted_keys_[order_idx];
+    const std::uint32_t begin = sorted_offsets_[order_idx];
+    const std::uint32_t end = sorted_offsets_[order_idx + 1u];
+    if (begin > end || end > sorted_arena_.size()) {
+        return {};
+    }
+    return std::string_view{sorted_arena_.data() + begin, end - begin};
+}
+
+std::string_view DefaultSearchRanker::topkKeyAt(const TopKEntry& entry) const noexcept {
+    const std::size_t begin = entry.offset;
+    const std::size_t len = entry.len;
+    if (begin + len > topk_arena_.size()) {
+        return {};
+    }
+    return std::string_view{topk_arena_.data() + begin, len};
+}
+
+std::size_t DefaultSearchRanker::memoryUsageBytes() const noexcept {
+    return sorted_arena_.capacity() +
+           sorted_offsets_.capacity() * sizeof(std::uint32_t) +
+           topk_arena_.capacity() +
+           top_k_.capacity() * sizeof(TopKEntry);
 }
 
 DocId DefaultSearchRanker::findExactTitle(std::string_view title) const noexcept {
@@ -288,26 +308,33 @@ DocId DefaultSearchRanker::findExactTitle(std::string_view title) const noexcept
 
     const std::size_t n = graph_->nodeCount();
     const std::span<const DocId> order = graph_->sortedTitleOrder();
-    if (order.size() != n || sorted_keys_.size() < n) {
+    if (order.size() != n || sorted_offsets_.size() != n + 1u) {
         return kInvalidDocId;
     }
 
-    const auto begin = sorted_keys_.begin();
-    const auto end = begin + static_cast<std::ptrdiff_t>(n);
-    const auto it = std::lower_bound(begin, end, key);
-    if (it == end || *it != key) {
+    std::size_t lo = 0u;
+    std::size_t hi = n;
+    while (lo < hi) {
+        const std::size_t mid = lo + (hi - lo) / 2u;
+        if (keyAtOrderIndex(mid) < key) {
+            lo = mid + 1u;
+        } else {
+            hi = mid;
+        }
+    }
+
+    if (lo >= n || keyAtOrderIndex(lo) != key) {
         return kInvalidDocId;
     }
 
     // Prefer exact raw title match if multiple titles normalize to the same search key.
-    const std::size_t first_idx = static_cast<std::size_t>(std::distance(begin, it));
-    for (std::size_t idx = first_idx; idx < n && sorted_keys_[idx] == key; ++idx) {
+    for (std::size_t idx = lo; idx < n && keyAtOrderIndex(idx) == key; ++idx) {
         const DocId id = order[idx];
         if (graph_->title(id) == title) {
             return id;
         }
     }
-    return order[first_idx];
+    return order[lo];
 }
 
 std::vector<SearchMatch> DefaultSearchRanker::search(
@@ -323,30 +350,35 @@ std::vector<SearchMatch> DefaultSearchRanker::search(
 
     const std::size_t n = graph_->nodeCount();
     const std::span<const DocId> order = graph_->sortedTitleOrder();
-    const bool has_sorted_index = (order.size() == n && sorted_keys_.size() >= n);
-    const std::size_t top_k_offset = has_sorted_index ? n : 0u;
+    const bool has_sorted_index = (order.size() == n && sorted_offsets_.size() == n + 1u);
 
     std::vector<SearchMatch> candidates;
     candidates.reserve(std::min<std::size_t>(limit * 8u, 512u));
 
+    bool prefix_overflow = false;
+
     // Tier 0 (Exact) and Tier 1 (Prefix) via full O(log N) binary-search prefix index.
     if (has_sorted_index) {
-        const auto begin = sorted_keys_.begin();
-        const auto end = begin + static_cast<std::ptrdiff_t>(n);
-        const auto start_it = std::lower_bound(begin, end, q);
-        const std::size_t start_idx =
-            static_cast<std::size_t>(std::distance(begin, start_it));
+        std::size_t lo = 0u;
+        std::size_t hi = n;
+        while (lo < hi) {
+            const std::size_t mid = lo + (hi - lo) / 2u;
+            if (keyAtOrderIndex(mid) < q) {
+                lo = mid + 1u;
+            } else {
+                hi = mid;
+            }
+        }
 
         constexpr std::size_t kMaxPrefixScan = 4096u;
         std::size_t scanned = 0u;
-        for (std::size_t idx = start_idx; idx < n && scanned < kMaxPrefixScan; ++idx, ++scanned) {
-            const std::string_view key = sorted_keys_[idx];
+        for (std::size_t idx = lo; idx < n && scanned < kMaxPrefixScan; ++idx, ++scanned) {
+            const std::string_view key = keyAtOrderIndex(idx);
             if (!key.starts_with(q)) {
                 break;
             }
             const DocId id = order[idx];
-            const NodeMeta& m = graph_->meta(id);
-            const float boost = popularityBoost(m);
+            const float boost = popularityBoost(graph_->meta(id));
 
             if (key.size() == q.size()) {
                 candidates.push_back(SearchMatch{id, 2000.0f + boost, 0u});
@@ -355,6 +387,75 @@ std::vector<SearchMatch> DefaultSearchRanker::search(
                 candidates.push_back(SearchMatch{id, 1000.0f + boost - len_pen, 1u});
             }
         }
+        prefix_overflow = (scanned == kMaxPrefixScan);
+    }
+
+    auto rankAndTrim = [&](bool needs_dedup) -> std::vector<SearchMatch> {
+        if (candidates.empty()) {
+            return {};
+        }
+        if (needs_dedup) {
+            std::ranges::sort(candidates, [](const SearchMatch& a, const SearchMatch& b) noexcept {
+                if (a.doc_id != b.doc_id) {
+                    return a.doc_id < b.doc_id;
+                }
+                if (a.match_tier != b.match_tier) {
+                    return a.match_tier < b.match_tier;
+                }
+                return a.score > b.score;
+            });
+
+            std::size_t unique_count = 0u;
+            for (std::size_t i = 0u; i < candidates.size(); ++i) {
+                if (unique_count == 0u ||
+                    candidates[unique_count - 1u].doc_id != candidates[i].doc_id) {
+                    candidates[unique_count++] = candidates[i];
+                }
+            }
+            candidates.resize(unique_count);
+        }
+
+        std::ranges::sort(candidates, [](const SearchMatch& a, const SearchMatch& b) noexcept {
+            if (a.match_tier != b.match_tier) {
+                return a.match_tier < b.match_tier;
+            }
+            if (a.score != b.score) {
+                return a.score > b.score;
+            }
+            return a.doc_id < b.doc_id;
+        });
+
+        if (candidates.size() > limit) {
+            candidates.resize(limit);
+        }
+        return std::move(candidates);
+    };
+
+    const std::uint8_t q0 = static_cast<std::uint8_t>(q[0]);
+
+    // Fast Path A: Complete exact/prefix results already fill requested limit.
+    if (has_sorted_index && !prefix_overflow && candidates.size() >= limit) {
+        return rankAndTrim(false);
+    }
+
+    // Fast Path B: Prefix scan overflowed 4,096 items; merge high-popularity prefix hits from top-25k.
+    if (prefix_overflow) {
+        for (const TopKEntry& entry : top_k_) {
+            if (entry.first_char != q0) {
+                continue;
+            }
+            const std::string_view key = topkKeyAt(entry);
+            if (!key.starts_with(q)) {
+                continue;
+            }
+            if (key.size() == q.size()) {
+                candidates.push_back(SearchMatch{entry.id, 2000.0f + entry.boost, 0u});
+            } else {
+                const float len_pen = 0.5f * static_cast<float>(key.size() - q.size());
+                candidates.push_back(SearchMatch{entry.id, 1000.0f + entry.boost - len_pen, 1u});
+            }
+        }
+        return rankAndTrim(true);
     }
 
     // Split multi-word query tokens for Tier 2 token matching.
@@ -375,38 +476,38 @@ std::vector<SearchMatch> DefaultSearchRanker::search(
     }
 
     const std::uint32_t q_mask = charMask(q);
-    const std::uint32_t max_edit_dist = (q.size() >= 3u) ? 2u : (q.size() == 2u ? 1u : 0u);
-    const bool single_token_query = (q_tokens.size() == 1u);
 
-    // Scan top-25k popularity pre-index for prefix overflow, subword/token, and fuzzy matches.
-    for (std::size_t idx = top_k_offset; idx < sorted_keys_.size(); ++idx) {
-        const auto [id, key] = unpackTopKEntry(sorted_keys_[idx]);
-        if (id >= n || key.empty()) {
+    // Phase 2: Tier 2 subword & multi-token matches across flat top-25k arena.
+    for (const TopKEntry& entry : top_k_) {
+        if ((entry.char_mask & q_mask) != q_mask) {
+            continue;
+        }
+        const std::string_view key = topkKeyAt(entry);
+        if (key.empty()) {
             continue;
         }
 
-        const NodeMeta& m = graph_->meta(id);
-        const float boost = popularityBoost(m);
-
-        if (key == q) {
-            candidates.push_back(SearchMatch{id, 2000.0f + boost, 0u});
+        if (entry.first_char == q0 && key.starts_with(q)) {
+            if (!has_sorted_index) {
+                if (key.size() == q.size()) {
+                    candidates.push_back(SearchMatch{entry.id, 2000.0f + entry.boost, 0u});
+                } else {
+                    const float len_pen = 0.5f * static_cast<float>(key.size() - q.size());
+                    candidates.push_back(SearchMatch{entry.id, 1000.0f + entry.boost - len_pen, 1u});
+                }
+            }
             continue;
         }
-        if (key.starts_with(q)) {
-            const float len_pen = 0.5f * static_cast<float>(key.size() - q.size());
-            candidates.push_back(SearchMatch{id, 1000.0f + boost - len_pen, 1u});
-            continue;
-        }
 
-        // Tier 2: subword / multi-token match.
         if (const std::size_t sub_pos = key.find(q); sub_pos != std::string_view::npos) {
             const bool word_boundary = (sub_pos == 0u || key[sub_pos - 1u] == ' ');
             const float boundary_bonus = word_boundary ? 120.0f : 0.0f;
             const float len_pen = 0.25f * static_cast<float>(key.size() - q.size());
             candidates.push_back(
-                SearchMatch{id, 500.0f + boundary_bonus + boost - len_pen, 2u});
+                SearchMatch{entry.id, 500.0f + boundary_bonus + entry.boost - len_pen, 2u});
             continue;
         }
+
         if (q_tokens.size() > 1u) {
             bool all_tokens = true;
             for (const std::string_view tok : q_tokens) {
@@ -416,30 +517,45 @@ std::vector<SearchMatch> DefaultSearchRanker::search(
                 }
             }
             if (all_tokens) {
-                candidates.push_back(SearchMatch{id, 450.0f + boost, 2u});
-                continue;
+                candidates.push_back(SearchMatch{entry.id, 450.0f + entry.boost, 2u});
             }
         }
+    }
 
-        // Tier 3: fuzzy Damerau-Levenshtein <= 2 with fast bitmask prefilter.
-        if (max_edit_dist > 0u) {
-            const std::uint32_t k_mask = charMask(key);
+    // Fast Path C: Tier 0/1/2 already produced enough unique hits; no Tier 3 fuzzy match can outrank them.
+    if (candidates.size() >= limit) {
+        return rankAndTrim(!has_sorted_index);
+    }
+
+    // Phase 3: Tier 3 fuzzy Damerau-Levenshtein fallback (when higher tiers yielded < limit matches).
+    const std::uint32_t max_edit_dist = (q.size() >= 5u) ? 2u : (q.size() >= 3u ? 1u : 0u);
+    const bool single_token_query = (q_tokens.size() == 1u);
+
+    if (max_edit_dist > 0u) {
+        for (const TopKEntry& entry : top_k_) {
             const std::uint32_t missing_from_q =
-                static_cast<std::uint32_t>(std::popcount(q_mask & ~k_mask));
+                static_cast<std::uint32_t>(std::popcount(q_mask & ~entry.char_mask));
             if (missing_from_q > max_edit_dist) {
                 continue;
             }
+            if (entry.first_char == q0 && (entry.char_mask & q_mask) == q_mask) {
+                const std::string_view maybe_prefix = topkKeyAt(entry);
+                if (maybe_prefix.starts_with(q) || maybe_prefix.contains(q)) {
+                    continue;
+                }
+            }
 
+            const std::string_view key = topkKeyAt(entry);
             std::uint32_t best_dist = max_edit_dist + 1u;
             const std::size_t full_diff =
                 (key.size() > q.size()) ? (key.size() - q.size()) : (q.size() - key.size());
             const std::uint32_t extra_in_k =
-                static_cast<std::uint32_t>(std::popcount(k_mask & ~q_mask));
+                static_cast<std::uint32_t>(std::popcount(entry.char_mask & ~q_mask));
             if (full_diff <= max_edit_dist && extra_in_k <= max_edit_dist) {
                 best_dist = boundedOsaDistance(q, key, max_edit_dist);
             }
 
-            if (best_dist > 1u && single_token_query && key.contains(' ')) {
+            if (best_dist > 1u && single_token_query && entry.has_space != 0u) {
                 std::size_t wpos = 0u;
                 while (wpos < key.size()) {
                     const std::size_t wsp = key.find(' ', wpos);
@@ -449,8 +565,15 @@ std::vector<SearchMatch> DefaultSearchRanker::search(
                     const std::size_t wdiff =
                         (word.size() > q.size()) ? (word.size() - q.size()) : (q.size() - word.size());
                     if (wdiff <= max_edit_dist) {
-                        const std::uint32_t d = boundedOsaDistance(q, word, max_edit_dist);
-                        best_dist = std::min(best_dist, d);
+                        const std::uint32_t w_mask = charMask(word);
+                        const std::uint32_t w_miss =
+                            static_cast<std::uint32_t>(std::popcount(q_mask & ~w_mask));
+                        const std::uint32_t w_extra =
+                            static_cast<std::uint32_t>(std::popcount(w_mask & ~q_mask));
+                        if (w_miss <= max_edit_dist && w_extra <= max_edit_dist) {
+                            const std::uint32_t d = boundedOsaDistance(q, word, max_edit_dist);
+                            best_dist = std::min(best_dist, d);
+                        }
                     }
                     if (wsp == std::string_view::npos) {
                         break;
@@ -462,48 +585,12 @@ std::vector<SearchMatch> DefaultSearchRanker::search(
             if (best_dist <= max_edit_dist) {
                 const float dist_bonus =
                     static_cast<float>(max_edit_dist + 1u - best_dist) * 100.0f;
-                candidates.push_back(SearchMatch{id, 100.0f + dist_bonus + boost, 3u});
+                candidates.push_back(SearchMatch{entry.id, 100.0f + dist_bonus + entry.boost, 3u});
             }
         }
     }
 
-    if (candidates.empty()) {
-        return {};
-    }
-
-    // Deduplicate by doc_id keeping the highest-priority tier (lowest match_tier) and score.
-    std::ranges::sort(candidates, [](const SearchMatch& a, const SearchMatch& b) noexcept {
-        if (a.doc_id != b.doc_id) {
-            return a.doc_id < b.doc_id;
-        }
-        if (a.match_tier != b.match_tier) {
-            return a.match_tier < b.match_tier;
-        }
-        return a.score > b.score;
-    });
-
-    std::size_t unique_count = 0u;
-    for (std::size_t i = 0u; i < candidates.size(); ++i) {
-        if (unique_count == 0u || candidates[unique_count - 1u].doc_id != candidates[i].doc_id) {
-            candidates[unique_count++] = candidates[i];
-        }
-    }
-    candidates.resize(unique_count);
-
-    std::ranges::sort(candidates, [](const SearchMatch& a, const SearchMatch& b) noexcept {
-        if (a.match_tier != b.match_tier) {
-            return a.match_tier < b.match_tier;
-        }
-        if (a.score != b.score) {
-            return a.score > b.score;
-        }
-        return a.doc_id < b.doc_id;
-    });
-
-    if (candidates.size() > limit) {
-        candidates.resize(limit);
-    }
-    return candidates;
+    return rankAndTrim(true);
 }
 
 }  // namespace wiki::core

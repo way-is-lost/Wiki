@@ -287,6 +287,23 @@ if(TARGET wiki_storage AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/etl/main.cpp"
 endif()
 
 # ---------------------------------------------------------------------------
+# Performance Benchmark Executable (spec.md Section 6)
+# ---------------------------------------------------------------------------
+if(TARGET wiki_storage AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/bench/wiki_bench.cpp")
+    add_executable(wiki_bench
+        src/bench/wiki_bench.cpp
+    )
+    target_include_directories(wiki_bench PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(wiki_bench
+        PRIVATE
+            wiki_storage
+            wiki_core
+            wiki_warnings
+    )
+    wiki_deploy_runtime_deps(wiki_bench FALSE)
+endif()
+
+# ---------------------------------------------------------------------------
 # Desktop UI Components & Runtime Executable
 # ---------------------------------------------------------------------------
 if(TARGET wiki_storage AND TARGET wiki_theme AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/reader/article_reader.cpp")

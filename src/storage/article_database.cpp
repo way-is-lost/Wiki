@@ -243,7 +243,7 @@ struct ArticleDatabase::Impl {
             sqlite3_exec(db.get(), "ROLLBACK;", nullptr, nullptr, nullptr);
             in_transaction = false;
         }
-        // Finalize all prepared statements before closing the SQLite handle.
+        // Finalize all prepared statements before flushing WAL and closing the SQLite handle.
         set_metadata_stmt.reset();
         insert_article_stmt.reset();
         insert_category_stmt.reset();
@@ -252,6 +252,12 @@ struct ArticleDatabase::Impl {
         find_by_category_stmt.reset();
         list_top_categories_stmt.reset();
         read_metadata_stmt.reset();
+        if (db != nullptr && !read_only) {
+            sqlite3_exec(db.get(),
+                         "PRAGMA wal_checkpoint(TRUNCATE);"
+                         "PRAGMA journal_mode = DELETE;",
+                         nullptr, nullptr, nullptr);
+        }
         db.reset();
         read_only = false;
     }

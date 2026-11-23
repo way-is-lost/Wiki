@@ -31,8 +31,8 @@ namespace {
 
 [[nodiscard]] std::optional<std::filesystem::path> detectDefaultDataDir() noexcept {
     const std::array<std::filesystem::path, 2> candidates = {
-        std::filesystem::path("data") / "processed_10k",
         std::filesystem::path("data") / "processed",
+        std::filesystem::path("data") / "processed_10k",
     };
     for (const auto& candidate : candidates) {
         if (hasCompleteDataset(candidate)) {

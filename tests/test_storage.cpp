@@ -295,6 +295,8 @@ TEST_CASE("ArticleDatabase handles batch writes, metadata, categories, and FTS5 
         REQUIRE(writer.rebuildFtsIndex().has_value());
         writer.close();
         REQUIRE_FALSE(writer.isOpen());
+        CHECK_FALSE(std::filesystem::exists(std::filesystem::path(db_path).concat("-wal")));
+        CHECK_FALSE(std::filesystem::exists(std::filesystem::path(db_path).concat("-shm")));
     }
 
     wiki::storage::ArticleDatabase reader;

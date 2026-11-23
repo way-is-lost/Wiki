@@ -47,12 +47,27 @@ public:
         std::string_view query, std::size_t limit = 15) const override;
 
     [[nodiscard]] DocId findExactTitle(std::string_view title) const noexcept;
+    [[nodiscard]] std::size_t memoryUsageBytes() const noexcept;
 
 private:
+    struct TopKEntry {
+        DocId id = kInvalidDocId;
+        float boost = 0.0f;
+        std::uint32_t offset = 0u;
+        std::uint32_t char_mask = 0u;
+        std::uint16_t len = 0u;
+        std::uint8_t has_space = 0u;
+        std::uint8_t first_char = 0u;
+    };
+
     const CsrGraph* graph_ = nullptr;
-    std::vector<std::string> sorted_keys_;
+    std::string sorted_arena_;
+    std::vector<std::uint32_t> sorted_offsets_;
+    std::string topk_arena_;
+    std::vector<TopKEntry> top_k_;
 
     [[nodiscard]] std::string_view keyAtOrderIndex(std::size_t order_idx) const noexcept;
+    [[nodiscard]] std::string_view topkKeyAt(const TopKEntry& entry) const noexcept;
 };
 
 }  // namespace wiki::core
