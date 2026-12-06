@@ -47,6 +47,7 @@ public:
 signals:
     void raceActiveChanged(bool active);
     void openArticleRequested(std::uint32_t doc_id);
+    void liveTrailUpdated(const std::vector<wiki::core::DocId>& player_trail);
     void revealTrailsRequested(const std::vector<wiki::core::DocId>& optimal_path,
                                const std::vector<wiki::core::DocId>& player_trail);
     void clearTrailsRequested();

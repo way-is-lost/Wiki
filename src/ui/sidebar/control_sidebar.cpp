@@ -6,33 +6,44 @@
 #include "core/types.hpp"
 #include "storage/article_database.hpp"
 #include "storage/mapped_graph_store.hpp"
+#include "ui/format_utils.hpp"
 #include "ui/theme/icon_loader.hpp"
 #include "ui/theme/themed_widgets.hpp"
 
 #include <QAbstractItemView>
 #include <QAbstractTableModel>
 #include <QAction>
+#include <QApplication>
 #include <QButtonGroup>
-#include <QCheckBox>
 #include <QComboBox>
 #include <QFont>
+#include <QFontMetrics>
 #include <QFrame>
 #include <QFutureWatcher>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
+#include <QLayout>
+#include <QLayoutItem>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QListWidgetItem>
+#include <QPainter>
 #include <QPushButton>
+#include <QRect>
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSize>
 #include <QSizePolicy>
+#include <QStackedWidget>
+#include <QStyle>
+#include <QStyleOptionViewItem>
+#include <QStyledItemDelegate>
 #include <QTabWidget>
 #include <QTableView>
 #include <QTableWidget>
 #include <QTableWidgetItem>
+#include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -42,7 +53,6 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <format>
 #include <memory>
 #include <ranges>
 #include <span>
@@ -62,6 +72,10 @@ constexpr int kPathsTabIndex = 2;
 constexpr int kColTitle = 0;
 constexpr int kColInDegree = 1;
 constexpr int kColPageRank = 2;
+
+constexpr int kTitleDebounceMs = 35;
+constexpr int kFullTextDebounceMs = 220;
+constexpr int kSecondaryTextRole = Qt::UserRole + 1;
 
 [[nodiscard]] QString toQString(std::string_view sv) {
     return QString::fromUtf8(sv.data(), static_cast<qsizetype>(sv.size()));
@@ -86,6 +100,257 @@ constexpr int kColPageRank = 2;
     }
     return toQString(cleaned);
 }
+
+void configureCompactCombo(theme::ThemedComboBox* combo) {
+    if (combo == nullptr) {
+        return;
+    }
+    combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    combo->setMinimumContentsLength(10);
+    combo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+}
+
+// Responsive wrapping layout for action rows so narrow sidebars wrap cleanly
+// instead of clipping buttons on the right edge.
+class WrapRowLayout final : public QLayout {
+public:
+    explicit WrapRowLayout(int stretch_item_index = -1, bool equal_stretch = false, QWidget* parent = nullptr)
+        : QLayout(parent),
+          stretch_item_index_(stretch_item_index),
+          equal_stretch_(equal_stretch) {
+        setContentsMargins(0, 0, 0, 0);
+        setSpacing(4);
+    }
+
+    ~WrapRowLayout() override = default;
+
+    void addItem(QLayoutItem* item) override {
+        if (item != nullptr) {
+            items_.emplace_back(item);
+        }
+    }
+
+    [[nodiscard]] Qt::Orientations expandingDirections() const override {
+        return {};
+    }
+
+    [[nodiscard]] bool hasHeightForWidth() const override {
+        return true;
+    }
+
+    [[nodiscard]] int heightForWidth(int width) const override {
+        return doLayout(QRect(0, 0, width, 0), true);
+    }
+
+    [[nodiscard]] int count() const override {
+        return static_cast<int>(items_.size());
+    }
+
+    [[nodiscard]] QLayoutItem* itemAt(int index) const override {
+        if (index < 0 || static_cast<std::size_t>(index) >= items_.size()) {
+            return nullptr;
+        }
+        return items_[static_cast<std::size_t>(index)].get();
+    }
+
+    [[nodiscard]] QSize minimumSize() const override {
+        QSize min_sz(0, 0);
+        for (const auto& item : items_) {
+            min_sz = min_sz.expandedTo(item->minimumSize());
+        }
+        const QMargins m = contentsMargins();
+        min_sz += QSize(m.left() + m.right(), m.top() + m.bottom());
+        return min_sz;
+    }
+
+    void setGeometry(const QRect& rect) override {
+        QLayout::setGeometry(rect);
+        (void)doLayout(rect, false);
+    }
+
+    [[nodiscard]] QSize sizeHint() const override {
+        const QMargins m = contentsMargins();
+        const int gap = std::max(0, spacing());
+        int total_w = m.left() + m.right();
+        int max_h = 0;
+        for (std::size_t i = 0u; i < items_.size(); ++i) {
+            const QSize hint = items_[i]->sizeHint();
+            if (i > 0u) {
+                total_w += gap;
+            }
+            total_w += hint.width();
+            max_h = std::max(max_h, hint.height());
+        }
+        return QSize(total_w, max_h + m.top() + m.bottom());
+    }
+
+    [[nodiscard]] QLayoutItem* takeAt(int index) override {
+        if (index < 0 || static_cast<std::size_t>(index) >= items_.size()) {
+            return nullptr;
+        }
+        const auto pos = items_.begin() + static_cast<std::ptrdiff_t>(index);
+        QLayoutItem* raw = pos->release();
+        items_.erase(pos);
+        return raw;
+    }
+
+private:
+    int doLayout(const QRect& rect, bool test_only) const {
+        const QMargins m = contentsMargins();
+        const QRect eff = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom());
+        const int gap = std::max(0, spacing());
+        const int avail_w = std::max(1, eff.width());
+
+        struct RowEntry {
+            QLayoutItem* item = nullptr;
+            int natural_w = 0;
+            int natural_h = 0;
+            bool is_stretch_target = false;
+        };
+
+        std::vector<std::vector<RowEntry>> rows;
+        int current_w = 0;
+        for (std::size_t i = 0u; i < items_.size(); ++i) {
+            QLayoutItem* item = items_[i].get();
+            const QSize hint = item->sizeHint();
+            const int needed = rows.empty() || rows.back().empty() ? hint.width() : (current_w + gap + hint.width());
+            if (rows.empty() || (!rows.back().empty() && needed > avail_w)) {
+                rows.emplace_back();
+                current_w = hint.width();
+            } else {
+                current_w = needed;
+            }
+            rows.back().push_back(RowEntry{
+                .item = item,
+                .natural_w = hint.width(),
+                .natural_h = hint.height(),
+                .is_stretch_target = (static_cast<int>(i) == stretch_item_index_),
+            });
+        }
+
+        int y = eff.y();
+        for (std::size_t r = 0u; r < rows.size(); ++r) {
+            auto& row = rows[r];
+            int row_h = 0;
+            int natural_sum = 0;
+            int stretch_pos = -1;
+            for (std::size_t c = 0u; c < row.size(); ++c) {
+                row_h = std::max(row_h, row[c].natural_h);
+                natural_sum += row[c].natural_w;
+                if (row[c].is_stretch_target) {
+                    stretch_pos = static_cast<int>(c);
+                }
+            }
+            if (!row.empty()) {
+                natural_sum += gap * static_cast<int>(row.size() - 1u);
+            }
+
+            if (!test_only && !row.empty()) {
+                const int extra = std::max(0, avail_w - natural_sum);
+                int x = eff.x();
+                const int count_i = static_cast<int>(row.size());
+                const int per_item = (equal_stretch_ && stretch_pos < 0) ? (extra / count_i) : 0;
+                const int rem = (equal_stretch_ && stretch_pos < 0) ? (extra % count_i) : 0;
+
+                for (std::size_t c = 0u; c < row.size(); ++c) {
+                    int w = std::min(row[c].natural_w, avail_w);
+                    if (stretch_pos == static_cast<int>(c)) {
+                        w += extra;
+                    } else if (equal_stretch_ && stretch_pos < 0) {
+                        w += per_item + (static_cast<int>(c) < rem ? 1 : 0);
+                    }
+                    row[c].item->setGeometry(QRect(x, y, w, row_h));
+                    x += w + gap;
+                }
+            }
+            y += row_h + gap;
+        }
+
+        const int content_h = rows.empty() ? 0 : (y - gap - eff.y());
+        return content_h + m.top() + m.bottom();
+    }
+
+    std::vector<std::unique_ptr<QLayoutItem>> items_;
+    int stretch_item_index_ = -1;
+    bool equal_stretch_ = false;
+};
+
+// Delegate painting primary title left-elided and concise count right-aligned.
+class TitleCountDelegate final : public QStyledItemDelegate {
+public:
+    explicit TitleCountDelegate(QObject* parent = nullptr) : QStyledItemDelegate(parent) {}
+
+    void setColors(const QColor& primary, const QColor& secondary) noexcept {
+        primary_color_ = primary;
+        secondary_color_ = secondary;
+    }
+
+    void paint(QPainter* painter,
+               const QStyleOptionViewItem& option,
+               const QModelIndex& index) const override {
+        const QString secondary = index.data(kSecondaryTextRole).toString();
+        if (secondary.isEmpty()) {
+            QStyledItemDelegate::paint(painter, option, index);
+            return;
+        }
+
+        QStyleOptionViewItem opt = option;
+        initStyleOption(&opt, index);
+        const QString title = opt.text;
+        opt.text.clear();
+
+        const QStyle* style = (opt.widget != nullptr) ? opt.widget->style() : QApplication::style();
+        style->drawControl(QStyle::CE_ItemViewItem, &opt, painter, opt.widget);
+
+        const QRect text_rect = opt.rect.adjusted(10, 4, -10, -4);
+        if (!text_rect.isValid()) {
+            return;
+        }
+
+        painter->save();
+        QFont sec_font = opt.font;
+        if (sec_font.pointSizeF() > 1.0) {
+            sec_font.setPointSizeF(std::max(8.0, sec_font.pointSizeF() - 1.0));
+        }
+        const QFontMetrics sec_fm(sec_font);
+        const int sec_w = std::min(text_rect.width() / 2, sec_fm.horizontalAdvance(secondary) + 4);
+        const QRect sec_rect(
+            text_rect.right() - sec_w + 1, text_rect.top(), sec_w, text_rect.height());
+
+        const QColor sec_col = secondary_color_.isValid()
+                                   ? secondary_color_
+                                   : opt.palette.color(QPalette::PlaceholderText);
+        painter->setFont(sec_font);
+        painter->setPen(sec_col);
+        painter->drawText(sec_rect, Qt::AlignRight | Qt::AlignVCenter, secondary);
+
+        const int title_max_w = std::max(16, text_rect.width() - sec_w - 10);
+        const QRect title_rect(text_rect.left(), text_rect.top(), title_max_w, text_rect.height());
+        const QFontMetrics title_fm(opt.font);
+        const QString elided_title = title_fm.elidedText(title, Qt::ElideRight, title_rect.width());
+        const QColor pri_col = primary_color_.isValid()
+                                   ? primary_color_
+                                   : opt.palette.color(QPalette::Text);
+        painter->setFont(opt.font);
+        painter->setPen(pri_col);
+        painter->drawText(title_rect, Qt::AlignLeft | Qt::AlignVCenter, elided_title);
+        painter->restore();
+    }
+
+    [[nodiscard]] QSize sizeHint(const QStyleOptionViewItem& option,
+                                 const QModelIndex& index) const override {
+        const QString secondary = index.data(kSecondaryTextRole).toString();
+        if (secondary.isEmpty()) {
+            return QStyledItemDelegate::sizeHint(option, index);
+        }
+        const QFontMetrics fm(option.font);
+        return QSize(option.rect.width(), std::max(28, fm.height() + 10));
+    }
+
+private:
+    QColor primary_color_;
+    QColor secondary_color_;
+};
 
 class CollapsibleSection final : public QWidget {
 public:
@@ -113,7 +378,7 @@ public:
 
         body_widget_ = new QWidget(this);
         body_layout_ = new QVBoxLayout(body_widget_);
-        body_layout_->setContentsMargins(4, 2, 2, 6);
+        body_layout_->setContentsMargins(4, 2, 4, 6);
         body_layout_->setSpacing(6);
         body_widget_->setVisible(expanded_);
         root->addWidget(body_widget_);
@@ -127,12 +392,6 @@ public:
 
     [[nodiscard]] QVBoxLayout* bodyLayout() const noexcept { return body_layout_; }
     [[nodiscard]] QWidget* bodyWidget() const noexcept { return body_widget_; }
-
-    void setExpanded(bool expanded) {
-        if (header_btn_ != nullptr && header_btn_->isChecked() != expanded) {
-            header_btn_->setChecked(expanded);
-        }
-    }
 
     void setIconColor(const QColor& color) {
         icon_color_ = color;
@@ -240,7 +499,7 @@ public:
                 case kColTitle:
                     return toQString(title);
                 case kColInDegree:
-                    return QString::number(meta.in_degree);
+                    return formatCompactCount(meta.in_degree);
                 case kColPageRank:
                     return QString::number(
                                static_cast<double>(meta.pagerank_score) * 100.0, 'f', 2) +
@@ -256,14 +515,13 @@ public:
             return QVariant::fromValue(Qt::Alignment(Qt::AlignLeft | Qt::AlignVCenter));
         }
         if (role == Qt::ToolTipRole) {
-            return toQString(std::format(
-                "{} | {} | {} | In: {} | Out: {} | PR: {:.3f}%",
-                title,
-                core::structuralClassName(meta.structuralClassEnum()),
-                core::categoryName(meta.primary_category_id),
-                meta.in_degree,
-                meta.out_degree,
-                static_cast<double>(meta.pagerank_score) * 100.0));
+            return QStringLiteral("%1\n%2 - %3\n%4 incoming, %5 outgoing - %6% PageRank")
+                .arg(toQString(title),
+                     humanStructuralClassSingular(meta.structuralClassEnum()),
+                     toQString(core::categoryName(meta.primary_category_id)),
+                     formatWithCommas(meta.in_degree),
+                     formatWithCommas(meta.out_degree),
+                     QString::number(static_cast<double>(meta.pagerank_score) * 100.0, 'f', 3));
         }
         if (role == Qt::UserRole) {
             return static_cast<quint32>(doc_id);
@@ -364,7 +622,6 @@ private:
                 return a < b;
             }
 
-            // Default: kColInDegree
             if (ma.in_degree != mb.in_degree) {
                 return asc ? (ma.in_degree < mb.in_degree) : (ma.in_degree > mb.in_degree);
             }
@@ -403,6 +660,9 @@ struct ControlSidebar::Impl {
     core::DocId explicit_start_id = core::kInvalidDocId;
     core::DocId explicit_target_id = core::kInvalidDocId;
 
+    // Preserved color mode prior to temporary HopDistance coloring.
+    graph::ColorMode pre_hop_color_mode = graph::ColorMode::Community;
+
     // Async 1-10 hop wavefront state (guarded by monotonic generation).
     std::uint64_t hop_generation = 0u;
     std::uint64_t active_hop_generation = 0u;
@@ -414,14 +674,17 @@ struct ControlSidebar::Impl {
     QTabWidget* tabs = nullptr;
     std::vector<CollapsibleSection*> sections;
 
-    // Tab 1: Search & Leaderboard
+    // Tab 1: Unified Search & Leaderboard
     QLineEdit* search_edit = nullptr;
     QAction* search_icon_action = nullptr;
     QPushButton* title_mode_btn = nullptr;
     QPushButton* fts_mode_btn = nullptr;
-    QPushButton* search_exec_btn = nullptr;
+    QTimer* search_debounce_timer = nullptr;
+    bool search_pending = false;
+    QStackedWidget* search_stack = nullptr;
     QLabel* search_status_label = nullptr;
     QListWidget* results_list = nullptr;
+    TitleCountDelegate* results_delegate = nullptr;
     theme::ThemedComboBox* leaderboard_cat_combo = nullptr;
     QTableView* leaderboard_view = nullptr;
     LeaderboardModel* leaderboard_model = nullptr;
@@ -429,7 +692,8 @@ struct ControlSidebar::Impl {
     // Tab 2: Filters
     theme::ThemedComboBox* color_mode_combo = nullptr;
     theme::ThemedComboBox* sizing_mode_combo = nullptr;
-    std::array<QCheckBox*, core::kStructuralClassCount> class_checks{};
+    std::array<theme::ThemedCheckBox*, core::kStructuralClassCount> class_checks{};
+    std::array<QLabel*, core::kStructuralClassCount> class_count_labels{};
     theme::ThemedComboBox* primary_cat_combo = nullptr;
     theme::ThemedComboBox* raw_cat_combo = nullptr;
     QPushButton* raw_cat_apply_btn = nullptr;
@@ -442,8 +706,8 @@ struct ControlSidebar::Impl {
     QPushButton* path_use_start_btn = nullptr;
     QLineEdit* path_target_edit = nullptr;
     QPushButton* path_use_target_btn = nullptr;
-    QCheckBox* exclude_disambig_cb = nullptr;
-    QCheckBox* exclude_lists_cb = nullptr;
+    theme::ThemedCheckBox* exclude_disambig_cb = nullptr;
+    theme::ThemedCheckBox* exclude_lists_cb = nullptr;
     QPushButton* find_path_btn = nullptr;
     QPushButton* clear_path_btn = nullptr;
     QLabel* path_result_label = nullptr;
@@ -451,9 +715,12 @@ struct ControlSidebar::Impl {
 
     QLabel* hop_source_label = nullptr;
     QPushButton* compute_hops_btn = nullptr;
+    QPushButton* clear_hops_btn = nullptr;
+    QLabel* hop_idle_label = nullptr;
     QTableWidget* hop_table = nullptr;
     QLabel* hop_articles_hdr = nullptr;
     QListWidget* hop_articles_list = nullptr;
+    TitleCountDelegate* hop_articles_delegate = nullptr;
 
     void buildUi() {
         auto* root = new QVBoxLayout(owner);
@@ -462,6 +729,7 @@ struct ControlSidebar::Impl {
 
         tabs = new QTabWidget(owner);
         tabs->setDocumentMode(false);
+        tabs->setUsesScrollButtons(true);
         tabs->addTab(buildSearchTab(tabs), QStringLiteral("Search"));
         tabs->addTab(buildFiltersTab(tabs), QStringLiteral("Filters"));
         tabs->addTab(buildPathsTab(tabs), QStringLiteral("Paths"));
@@ -476,6 +744,7 @@ struct ControlSidebar::Impl {
         updateClassCheckboxLabels();
         updateDatasetStats();
         updateSelectedControls();
+        updateClearHopsAvailability();
         applyThemeIcons();
     }
 
@@ -485,146 +754,180 @@ struct ControlSidebar::Impl {
         layout->setContentsMargins(8, 8, 8, 8);
         layout->setSpacing(6);
 
-        auto* search_row = new QHBoxLayout();
-        search_row->setSpacing(4);
         search_edit = new QLineEdit(tab);
-        search_edit->setPlaceholderText(QStringLiteral("Search articles..."));
+        search_edit->setPlaceholderText(QStringLiteral("Search articles by title..."));
         search_edit->setClearButtonEnabled(true);
         search_icon_action = search_edit->addAction(QIcon(), QLineEdit::LeadingPosition);
-        search_row->addWidget(search_edit, 1);
+        layout->addWidget(search_edit);
 
-        search_exec_btn = new QPushButton(QStringLiteral("Search"), tab);
-        search_exec_btn->setToolTip(QStringLiteral("Execute search query"));
-        search_row->addWidget(search_exec_btn);
-        layout->addLayout(search_row);
+        auto* mode_frame = new QFrame(tab);
+        mode_frame->setProperty("segmented", true);
+        auto* mode_layout = new QHBoxLayout(mode_frame);
+        mode_layout->setContentsMargins(0, 0, 0, 0);
+        mode_layout->setSpacing(2);
 
-        auto* mode_row = new QHBoxLayout();
-        mode_row->setSpacing(4);
-        auto* mode_group = new QButtonGroup(tab);
+        auto* mode_group = new QButtonGroup(mode_frame);
         mode_group->setExclusive(true);
 
-        title_mode_btn = new QPushButton(QStringLiteral("Titles"), tab);
-        title_mode_btn->setToolTip(QStringLiteral("Search article titles (prefix & substring)"));
+        title_mode_btn = new QPushButton(QStringLiteral("Titles"), mode_frame);
+        title_mode_btn->setProperty("segment", true);
+        title_mode_btn->setToolTip(QStringLiteral("Search article titles (prefix and substring)"));
         title_mode_btn->setCheckable(true);
         title_mode_btn->setChecked(true);
 
-        fts_mode_btn = new QPushButton(QStringLiteral("Full Text"), tab);
+        fts_mode_btn = new QPushButton(QStringLiteral("Full Text"), mode_frame);
+        fts_mode_btn->setProperty("segment", true);
         fts_mode_btn->setToolTip(QStringLiteral("Full-text search across article bodies (FTS5)"));
         fts_mode_btn->setCheckable(true);
 
         mode_group->addButton(title_mode_btn);
         mode_group->addButton(fts_mode_btn);
-        mode_row->addWidget(title_mode_btn, 1);
-        mode_row->addWidget(fts_mode_btn, 1);
-        layout->addLayout(mode_row);
+        mode_layout->addWidget(title_mode_btn, 1);
+        mode_layout->addWidget(fts_mode_btn, 1);
+        layout->addWidget(mode_frame);
 
-        search_status_label = new QLabel(tab);
+        search_stack = new QStackedWidget(tab);
+
+        // Page 0: Full-height Most Linked Leaderboard
+        auto* leaderboard_page = new QWidget(search_stack);
+        auto* lb_layout = new QVBoxLayout(leaderboard_page);
+        lb_layout->setContentsMargins(0, 2, 0, 0);
+        lb_layout->setSpacing(6);
+
+        auto* cat_row = new QHBoxLayout();
+        cat_row->setSpacing(6);
+        auto* cat_lbl = new QLabel(QStringLiteral("Most Linked"), leaderboard_page);
+        cat_lbl->setProperty("secondary", true);
+        leaderboard_cat_combo = new theme::ThemedComboBox(leaderboard_page);
+        configureCompactCombo(leaderboard_cat_combo);
+        leaderboard_cat_combo->addItem(QStringLiteral("All Categories"), -1);
+        for (std::uint8_t c = 0u; c < static_cast<std::uint8_t>(core::kTopCategoryCount); ++c) {
+            leaderboard_cat_combo->addItem(
+                toQString(core::categoryName(c)), static_cast<int>(c));
+        }
+        cat_row->addWidget(cat_lbl);
+        cat_row->addWidget(leaderboard_cat_combo, 1);
+        lb_layout->addLayout(cat_row);
+
+        leaderboard_model = new LeaderboardModel(leaderboard_page);
+        leaderboard_view = new QTableView(leaderboard_page);
+        leaderboard_view->setModel(leaderboard_model);
+        leaderboard_view->setAlternatingRowColors(true);
+        leaderboard_view->setSelectionBehavior(QAbstractItemView::SelectRows);
+        leaderboard_view->setSelectionMode(QAbstractItemView::SingleSelection);
+        leaderboard_view->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        leaderboard_view->setWordWrap(false);
+        leaderboard_view->setTextElideMode(Qt::ElideRight);
+        leaderboard_view->verticalHeader()->setVisible(false);
+        leaderboard_view->verticalHeader()->setDefaultSectionSize(26);
+
+        QHeaderView* header = leaderboard_view->horizontalHeader();
+        header->setStretchLastSection(false);
+        header->setMinimumSectionSize(36);
+        header->setSectionResizeMode(kColTitle, QHeaderView::Stretch);
+        header->setSectionResizeMode(kColInDegree, QHeaderView::Fixed);
+        header->setSectionResizeMode(kColPageRank, QHeaderView::Fixed);
+        updateLeaderboardColumnWidths();
+
+        leaderboard_view->setSortingEnabled(true);
+        leaderboard_view->sortByColumn(kColInDegree, Qt::DescendingOrder);
+        lb_layout->addWidget(leaderboard_view, 1);
+        search_stack->addWidget(leaderboard_page);
+
+        // Page 1: Full-height Live Search Results
+        auto* results_page = new QWidget(search_stack);
+        auto* res_layout = new QVBoxLayout(results_page);
+        res_layout->setContentsMargins(0, 2, 0, 0);
+        res_layout->setSpacing(6);
+
+        search_status_label = new QLabel(results_page);
         search_status_label->setProperty("secondary", true);
         search_status_label->setWordWrap(true);
         search_status_label->setVisible(false);
-        layout->addWidget(search_status_label);
+        res_layout->addWidget(search_status_label);
 
-        results_list = new QListWidget(tab);
+        results_list = new QListWidget(results_page);
         results_list->setAlternatingRowColors(true);
-        results_list->setMinimumHeight(110);
-        results_list->setMaximumHeight(220);
-        results_list->setVisible(false);
-        layout->addWidget(results_list);
+        results_list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        results_delegate = new TitleCountDelegate(results_list);
+        results_list->setItemDelegate(results_delegate);
+        res_layout->addWidget(results_list, 1);
+        search_stack->addWidget(results_page);
 
-        auto* leaderboard_sec = new CollapsibleSection(
-            QStringLiteral("Most Linked Leaderboard"), true, "trophy", tab);
-        sections.push_back(leaderboard_sec);
-        {
-            auto* cat_row = new QHBoxLayout();
-            cat_row->setSpacing(6);
-            auto* cat_lbl = new QLabel(QStringLiteral("Category"), leaderboard_sec->bodyWidget());
-            cat_lbl->setProperty("secondary", true);
-            leaderboard_cat_combo = new theme::ThemedComboBox(leaderboard_sec->bodyWidget());
-            leaderboard_cat_combo->addItem(QStringLiteral("All Categories"), -1);
-            for (std::uint8_t c = 0u; c < static_cast<std::uint8_t>(core::kTopCategoryCount); ++c) {
-                leaderboard_cat_combo->addItem(
-                    toQString(core::categoryName(c)), static_cast<int>(c));
-            }
-            cat_row->addWidget(cat_lbl);
-            cat_row->addWidget(leaderboard_cat_combo, 1);
-            leaderboard_sec->bodyLayout()->addLayout(cat_row);
+        search_stack->setCurrentIndex(0);
+        layout->addWidget(search_stack, 1);
 
-            leaderboard_model = new LeaderboardModel(tab);
-            leaderboard_view = new QTableView(leaderboard_sec->bodyWidget());
-            leaderboard_view->setModel(leaderboard_model);
-            leaderboard_view->setAlternatingRowColors(true);
-            leaderboard_view->setSelectionBehavior(QAbstractItemView::SelectRows);
-            leaderboard_view->setSelectionMode(QAbstractItemView::SingleSelection);
-            leaderboard_view->setEditTriggers(QAbstractItemView::NoEditTriggers);
-            leaderboard_view->setWordWrap(false);
-            leaderboard_view->setTextElideMode(Qt::ElideRight);
-            leaderboard_view->verticalHeader()->setVisible(false);
-            leaderboard_view->verticalHeader()->setDefaultSectionSize(24);
-            QHeaderView* header = leaderboard_view->horizontalHeader();
-            header->setStretchLastSection(false);
-            header->setMinimumSectionSize(36);
-            header->setSectionResizeMode(kColTitle, QHeaderView::Stretch);
-            header->setSectionResizeMode(kColInDegree, QHeaderView::Fixed);
-            header->setSectionResizeMode(kColPageRank, QHeaderView::Fixed);
-            header->resizeSection(kColInDegree, 54);
-            header->resizeSection(kColPageRank, 58);
-            leaderboard_view->setSortingEnabled(true);
-            leaderboard_view->sortByColumn(kColInDegree, Qt::DescendingOrder);
-            leaderboard_view->setMinimumHeight(180);
-            leaderboard_sec->bodyLayout()->addWidget(leaderboard_view, 1);
-        }
-        layout->addWidget(leaderboard_sec, 1);
+        search_debounce_timer = new QTimer(tab);
+        search_debounce_timer->setSingleShot(true);
+
+        QObject::connect(search_debounce_timer, &QTimer::timeout, owner, [this]() {
+            search_pending = false;
+            runActiveSearch();
+        });
 
         QObject::connect(search_edit, &QLineEdit::textChanged, owner, [this](const QString&) {
-            if (isTitleSearchMode()) {
-                executeTitleSearch();
-            } else if (search_edit->text().trimmed().isEmpty()) {
+            const QString trimmed = search_edit->text().trimmed();
+            if (trimmed.isEmpty()) {
+                search_debounce_timer->stop();
+                search_pending = false;
                 results_list->clear();
-                results_list->setVisible(false);
+                search_status_label->clear();
                 search_status_label->setVisible(false);
+                search_stack->setCurrentIndex(0);
+                return;
             }
+            search_stack->setCurrentIndex(1);
+            search_pending = true;
+            search_debounce_timer->start(isTitleSearchMode() ? kTitleDebounceMs : kFullTextDebounceMs);
         });
 
         QObject::connect(search_edit, &QLineEdit::returnPressed, owner, [this]() {
+            search_debounce_timer->stop();
+            const QString trimmed = search_edit->text().trimmed();
+            if (trimmed.isEmpty()) {
+                search_pending = false;
+                search_stack->setCurrentIndex(0);
+                return;
+            }
+            search_stack->setCurrentIndex(1);
             if (isTitleSearchMode()) {
-                if (results_list->isVisible() && results_list->count() > 0) {
+                if (search_pending || results_list->count() == 0) {
+                    search_pending = false;
+                    executeTitleSearch();
+                } else {
                     QListWidgetItem* item = results_list->currentItem();
                     if (item == nullptr) {
                         item = results_list->item(0);
                     }
                     openListWidgetItem(item);
-                } else {
-                    executeTitleSearch();
                 }
             } else {
-                executeFullTextSearch();
-            }
-        });
-
-        QObject::connect(search_exec_btn, &QPushButton::clicked, owner, [this]() {
-            if (isTitleSearchMode()) {
-                executeTitleSearch();
-            } else {
-                executeFullTextSearch();
+                if (search_pending || results_list->count() == 0) {
+                    search_pending = false;
+                    executeFullTextSearch();
+                } else if (QListWidgetItem* item = results_list->currentItem(); item != nullptr) {
+                    openListWidgetItem(item);
+                } else {
+                    executeFullTextSearch();
+                }
             }
         });
 
         QObject::connect(title_mode_btn, &QPushButton::toggled, owner, [this](bool checked) {
-            if (checked) {
-                search_edit->setPlaceholderText(QStringLiteral("Search articles by title..."));
-                executeTitleSearch();
-            } else {
-                search_edit->setPlaceholderText(QStringLiteral("Full-text search (press Enter)..."));
+            search_debounce_timer->stop();
+            search_pending = false;
+            search_edit->setPlaceholderText(
+                checked ? QStringLiteral("Search articles by title...")
+                        : QStringLiteral("Search full article text..."));
+            if (search_edit->text().trimmed().isEmpty()) {
                 results_list->clear();
-                results_list->setVisible(false);
-                if (!search_edit->text().trimmed().isEmpty()) {
-                    search_status_label->setText(
-                        QStringLiteral("Press Enter or click Search to query FTS5 index."));
-                    search_status_label->setVisible(true);
-                } else {
-                    search_status_label->setVisible(false);
-                }
+                search_status_label->clear();
+                search_status_label->setVisible(false);
+                search_stack->setCurrentIndex(0);
+                return;
             }
+            search_stack->setCurrentIndex(1);
+            runActiveSearch();
         });
 
         QObject::connect(
@@ -688,6 +991,7 @@ struct ControlSidebar::Impl {
             auto* color_lbl = new QLabel(QStringLiteral("Color Mode"), visual_sec->bodyWidget());
             color_lbl->setProperty("secondary", true);
             color_mode_combo = new theme::ThemedComboBox(visual_sec->bodyWidget());
+            configureCompactCombo(color_mode_combo);
             color_mode_combo->addItem(
                 QStringLiteral("Community"),
                 static_cast<int>(graph::ColorMode::Community));
@@ -709,6 +1013,7 @@ struct ControlSidebar::Impl {
             auto* size_lbl = new QLabel(QStringLiteral("Node Sizing"), visual_sec->bodyWidget());
             size_lbl->setProperty("secondary", true);
             sizing_mode_combo = new theme::ThemedComboBox(visual_sec->bodyWidget());
+            configureCompactCombo(sizing_mode_combo);
             sizing_mode_combo->addItem(
                 QStringLiteral("Degree-Scaled"),
                 static_cast<int>(graph::NodeSizingMode::DegreeScaled));
@@ -725,22 +1030,45 @@ struct ControlSidebar::Impl {
             new CollapsibleSection(QStringLiteral("Structural Classes"), true, {}, content);
         sections.push_back(struct_sec);
         {
-            auto* preset_row = new QHBoxLayout();
-            preset_row->setSpacing(4);
+            auto* preset_row = new WrapRowLayout(-1, true);
             auto* all_btn = new QPushButton(QStringLiteral("All"), struct_sec->bodyWidget());
             auto* main_btn = new QPushButton(QStringLiteral("Main"), struct_sec->bodyWidget());
             auto* anom_btn = new QPushButton(QStringLiteral("Anomalies"), struct_sec->bodyWidget());
-            preset_row->addWidget(all_btn, 1);
-            preset_row->addWidget(main_btn, 1);
-            preset_row->addWidget(anom_btn, 1);
+            all_btn->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Fixed);
+            main_btn->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Fixed);
+            anom_btn->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Fixed);
+            preset_row->addWidget(all_btn);
+            preset_row->addWidget(main_btn);
+            preset_row->addWidget(anom_btn);
             struct_sec->bodyLayout()->addLayout(preset_row);
 
             for (std::size_t i = 0u; i < core::kStructuralClassCount; ++i) {
-                auto* cb = new QCheckBox(struct_sec->bodyWidget());
+                const auto cls = static_cast<core::StructuralClass>(i);
+                const QString tip = humanStructuralClassTooltip(cls);
+
+                auto* row = new QHBoxLayout();
+                row->setContentsMargins(0, 1, 0, 1);
+                row->setSpacing(6);
+
+                auto* cb = new theme::ThemedCheckBox(
+                    humanStructuralClassName(cls), struct_sec->bodyWidget());
                 cb->setChecked(true);
-                cb->setFont(mono_font);
+                cb->setToolTip(tip);
+                cb->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Fixed);
                 class_checks[i] = cb;
-                struct_sec->bodyLayout()->addWidget(cb);
+
+                auto* count_lbl = new QLabel(struct_sec->bodyWidget());
+                count_lbl->setProperty("mono", true);
+                count_lbl->setProperty("secondary", true);
+                count_lbl->setFont(mono_font);
+                count_lbl->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+                count_lbl->setToolTip(tip);
+                count_lbl->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
+                class_count_labels[i] = count_lbl;
+
+                row->addWidget(cb, 1);
+                row->addWidget(count_lbl, 0);
+                struct_sec->bodyLayout()->addLayout(row);
 
                 QObject::connect(cb, &QCheckBox::toggled, owner, [this](bool) {
                     emit owner->structuralMaskChanged(computeStructuralMask());
@@ -768,6 +1096,7 @@ struct ControlSidebar::Impl {
             cat_sec->bodyLayout()->addWidget(top_lbl);
 
             primary_cat_combo = new theme::ThemedComboBox(cat_sec->bodyWidget());
+            configureCompactCombo(primary_cat_combo);
             primary_cat_combo->addItem(QStringLiteral("All Categories"), -1);
             for (std::uint8_t c = 0u; c < static_cast<std::uint8_t>(core::kTopCategoryCount); ++c) {
                 primary_cat_combo->addItem(toQString(core::categoryName(c)), static_cast<int>(c));
@@ -780,6 +1109,7 @@ struct ControlSidebar::Impl {
             cat_sec->bodyLayout()->addWidget(raw_lbl);
 
             raw_cat_combo = new theme::ThemedComboBox(cat_sec->bodyWidget());
+            configureCompactCombo(raw_cat_combo);
             raw_cat_combo->setEditable(true);
             raw_cat_combo->setInsertPolicy(QComboBox::NoInsert);
             if (raw_cat_combo->lineEdit() != nullptr) {
@@ -793,14 +1123,14 @@ struct ControlSidebar::Impl {
             btn_row->setSpacing(4);
             raw_cat_apply_btn = new QPushButton(QStringLiteral("Apply"), cat_sec->bodyWidget());
             raw_cat_clear_btn = new QPushButton(QStringLiteral("Clear"), cat_sec->bodyWidget());
+            raw_cat_apply_btn->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Fixed);
+            raw_cat_clear_btn->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Fixed);
             btn_row->addWidget(raw_cat_apply_btn, 1);
             btn_row->addWidget(raw_cat_clear_btn, 1);
             cat_sec->bodyLayout()->addLayout(btn_row);
 
             raw_cat_status_label = new QLabel(cat_sec->bodyWidget());
             raw_cat_status_label->setProperty("secondary", true);
-            raw_cat_status_label->setProperty("mono", true);
-            raw_cat_status_label->setFont(mono_font);
             raw_cat_status_label->setWordWrap(true);
             raw_cat_status_label->setVisible(false);
             cat_sec->bodyLayout()->addWidget(raw_cat_status_label);
@@ -841,6 +1171,10 @@ struct ControlSidebar::Impl {
                 }
                 const auto mode =
                     static_cast<graph::ColorMode>(color_mode_combo->itemData(idx).toInt());
+                if (mode != graph::ColorMode::HopDistance) {
+                    pre_hop_color_mode = mode;
+                }
+                updateClearHopsAvailability();
                 emit owner->colorModeChanged(mode);
             });
 
@@ -932,17 +1266,16 @@ struct ControlSidebar::Impl {
             target_row->addWidget(path_use_target_btn);
             path_sec->bodyLayout()->addLayout(target_row);
 
-            exclude_disambig_cb =
-                new QCheckBox(QStringLiteral("Exclude Disambiguation"), path_sec->bodyWidget());
-            exclude_lists_cb =
-                new QCheckBox(QStringLiteral("Exclude Lists"), path_sec->bodyWidget());
+            exclude_disambig_cb = new theme::ThemedCheckBox(
+                QStringLiteral("Exclude disambiguation pages"), path_sec->bodyWidget());
+            exclude_lists_cb = new theme::ThemedCheckBox(
+                QStringLiteral("Exclude list pages"), path_sec->bodyWidget());
             path_sec->bodyLayout()->addWidget(exclude_disambig_cb);
             path_sec->bodyLayout()->addWidget(exclude_lists_cb);
 
             auto* btn_row = new QHBoxLayout();
             btn_row->setSpacing(4);
             find_path_btn = new QPushButton(QStringLiteral("Find Path"), path_sec->bodyWidget());
-            find_path_btn->setProperty("accent", true);
             clear_path_btn = new QPushButton(QStringLiteral("Clear"), path_sec->bodyWidget());
             btn_row->addWidget(find_path_btn, 1);
             btn_row->addWidget(clear_path_btn);
@@ -973,9 +1306,24 @@ struct ControlSidebar::Impl {
             hop_source_label->setWordWrap(true);
             hop_sec->bodyLayout()->addWidget(hop_source_label);
 
+            auto* hop_btn_row = new WrapRowLayout(0, false);
             compute_hops_btn = new QPushButton(
                 QStringLiteral("Compute 1-10 Hops from Selected"), hop_sec->bodyWidget());
-            hop_sec->bodyLayout()->addWidget(compute_hops_btn);
+            clear_hops_btn = new QPushButton(
+                QStringLiteral("Clear Hops"), hop_sec->bodyWidget());
+            clear_hops_btn->setToolTip(
+                QStringLiteral("Clear hop distance overlay and restore previous graph coloring"));
+            clear_hops_btn->setEnabled(false);
+            hop_btn_row->addWidget(compute_hops_btn);
+            hop_btn_row->addWidget(clear_hops_btn);
+            hop_sec->bodyLayout()->addLayout(hop_btn_row);
+
+            hop_idle_label = new QLabel(
+                QStringLiteral("Select an article and compute separation shells (1-10 hops)."),
+                hop_sec->bodyWidget());
+            hop_idle_label->setProperty("secondary", true);
+            hop_idle_label->setWordWrap(true);
+            hop_sec->bodyLayout()->addWidget(hop_idle_label);
 
             hop_table = new QTableWidget(10, 3, hop_sec->bodyWidget());
             hop_table->setHorizontalHeaderLabels(
@@ -993,6 +1341,7 @@ struct ControlSidebar::Impl {
             hop_table->setMinimumHeight(248);
             hop_table->setMaximumHeight(260);
             resetHopTableRows();
+            hop_table->setVisible(false);
             hop_sec->bodyLayout()->addWidget(hop_table);
 
             hop_articles_hdr = new QLabel(hop_sec->bodyWidget());
@@ -1003,6 +1352,9 @@ struct ControlSidebar::Impl {
             hop_articles_list = new QListWidget(hop_sec->bodyWidget());
             hop_articles_list->setAlternatingRowColors(true);
             hop_articles_list->setUniformItemSizes(true);
+            hop_articles_list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+            hop_articles_delegate = new TitleCountDelegate(hop_articles_list);
+            hop_articles_list->setItemDelegate(hop_articles_delegate);
             hop_articles_list->setMinimumHeight(120);
             hop_articles_list->setMaximumHeight(210);
             hop_articles_list->setVisible(false);
@@ -1052,6 +1404,9 @@ struct ControlSidebar::Impl {
         QObject::connect(compute_hops_btn, &QPushButton::clicked, owner, [this]() {
             startHopWavefrontJob();
         });
+        QObject::connect(clear_hops_btn, &QPushButton::clicked, owner, [this]() {
+            clearHops();
+        });
         QObject::connect(
             hop_table,
             &QTableWidget::cellClicked,
@@ -1071,24 +1426,34 @@ struct ControlSidebar::Impl {
         return scroll_area;
     }
 
+    void updateLeaderboardColumnWidths() {
+        if (leaderboard_view == nullptr) {
+            return;
+        }
+        QHeaderView* header = leaderboard_view->horizontalHeader();
+        if (header == nullptr) {
+            return;
+        }
+        const QFontMetrics cell_fm(leaderboard_view->font());
+        const QFontMetrics hdr_fm(header->font());
+        const int links_w = std::max(
+            cell_fm.horizontalAdvance(QStringLiteral("999.9k")) + 18,
+            hdr_fm.horizontalAdvance(QStringLiteral("Links")) + 20);
+        const int pr_w = std::max(
+            cell_fm.horizontalAdvance(QStringLiteral("100.00%")) + 18,
+            hdr_fm.horizontalAdvance(QStringLiteral("PR")) + 20);
+        header->resizeSection(kColInDegree, links_w);
+        header->resizeSection(kColPageRank, pr_w);
+    }
+
     void applyThemeIcons() {
         const QColor fg = palette.text_primary;
         const QColor muted = palette.text_muted;
         const QColor secondary = palette.text_secondary;
+        const QColor check_fg = palette.is_dark ? palette.window_bg : palette.elevated_bg;
 
-        if (tabs != nullptr) {
-            tabs->setTabIcon(
-                kSearchTabIndex, theme::IconLoader::tintedIcon("search", fg, 15));
-            tabs->setTabIcon(
-                kFiltersTabIndex, theme::IconLoader::tintedIcon("sliders-horizontal", fg, 15));
-            tabs->setTabIcon(
-                kPathsTabIndex, theme::IconLoader::tintedIcon("route", fg, 15));
-        }
         if (search_icon_action != nullptr) {
             search_icon_action->setIcon(theme::IconLoader::tintedIcon("search", muted, 15));
-        }
-        if (search_exec_btn != nullptr) {
-            search_exec_btn->setIcon(theme::IconLoader::tintedIcon("search", fg, 14));
         }
         if (path_use_start_btn != nullptr) {
             path_use_start_btn->setIcon(theme::IconLoader::tintedIcon("crosshair", fg, 14));
@@ -1096,14 +1461,32 @@ struct ControlSidebar::Impl {
         if (path_use_target_btn != nullptr) {
             path_use_target_btn->setIcon(theme::IconLoader::tintedIcon("crosshair", fg, 14));
         }
-        if (compute_hops_btn != nullptr) {
-            compute_hops_btn->setIcon(theme::IconLoader::tintedIcon("radar", fg, 15));
+        if (find_path_btn != nullptr) {
+            find_path_btn->setIcon(theme::IconLoader::tintedIcon("route", fg, 14));
         }
         for (CollapsibleSection* sec : sections) {
             if (sec != nullptr) {
                 sec->setIconColor(secondary);
             }
         }
+        for (theme::ThemedCheckBox* cb : class_checks) {
+            if (cb != nullptr) {
+                cb->setCheckColors(check_fg, muted);
+            }
+        }
+        if (exclude_disambig_cb != nullptr) {
+            exclude_disambig_cb->setCheckColors(check_fg, muted);
+        }
+        if (exclude_lists_cb != nullptr) {
+            exclude_lists_cb->setCheckColors(check_fg, muted);
+        }
+        if (results_delegate != nullptr) {
+            results_delegate->setColors(fg, secondary);
+        }
+        if (hop_articles_delegate != nullptr) {
+            hop_articles_delegate->setColors(fg, secondary);
+        }
+
         const std::array<theme::ThemedComboBox*, 5> themed_combos = {
             leaderboard_cat_combo,
             color_mode_combo,
@@ -1116,6 +1499,7 @@ struct ControlSidebar::Impl {
                 combo->setArrowColors(secondary, muted);
             }
         }
+        updateLeaderboardColumnWidths();
     }
 
     [[nodiscard]] bool isTitleSearchMode() const noexcept {
@@ -1126,13 +1510,21 @@ struct ControlSidebar::Impl {
         return store != nullptr && store->isLoaded();
     }
 
+    void runActiveSearch() {
+        if (isTitleSearchMode()) {
+            executeTitleSearch();
+        } else {
+            executeFullTextSearch();
+        }
+    }
+
     void executeTitleSearch() {
         const QString trimmed = search_edit->text().trimmed();
         results_list->clear();
         search_status_label->setVisible(false);
 
         if (trimmed.isEmpty() || !hasLoadedGraph() || search_ranker == nullptr) {
-            results_list->setVisible(false);
+            search_stack->setCurrentIndex(0);
             return;
         }
 
@@ -1148,23 +1540,23 @@ struct ControlSidebar::Impl {
             if (!graph.validDoc(doc_id)) {
                 continue;
             }
-            const std::string_view title = graph.title(doc_id);
+            const QString title_q = toQString(graph.title(doc_id));
             const auto& meta = graph.meta(doc_id);
-            auto* item = new QListWidgetItem(toQString(title), results_list);
+            auto* item = new QListWidgetItem(title_q, results_list);
             item->setData(Qt::UserRole, static_cast<quint32>(doc_id));
             item->setData(
+                kSecondaryTextRole,
+                formatWithCommas(meta.in_degree) + QStringLiteral(" incoming"));
+            item->setData(
                 Qt::ToolTipRole,
-                toQString(std::format(
-                    "{} | In: {} | Out: {} | {}",
-                    title,
-                    meta.in_degree,
-                    meta.out_degree,
-                    core::structuralClassName(meta.structuralClassEnum()))));
+                QStringLiteral("%1 - %2 incoming, %3 outgoing - %4")
+                    .arg(title_q,
+                         formatWithCommas(meta.in_degree),
+                         formatWithCommas(meta.out_degree),
+                         humanStructuralClassSingular(meta.structuralClassEnum())));
         }
 
-        const bool any = results_list->count() > 0;
-        results_list->setVisible(any);
-        if (!any) {
+        if (results_list->count() == 0) {
             search_status_label->setText(QStringLiteral("No matching article titles."));
             search_status_label->setVisible(true);
         }
@@ -1173,10 +1565,10 @@ struct ControlSidebar::Impl {
     void executeFullTextSearch() {
         const QString trimmed = search_edit->text().trimmed();
         results_list->clear();
-        results_list->setVisible(false);
 
         if (trimmed.isEmpty()) {
             search_status_label->setVisible(false);
+            search_stack->setCurrentIndex(0);
             return;
         }
         if (db == nullptr || !db->isOpen()) {
@@ -1211,20 +1603,21 @@ struct ControlSidebar::Impl {
             item->setData(Qt::UserRole, static_cast<quint32>(hit.doc_id));
             item->setData(
                 Qt::ToolTipRole,
-                QStringLiteral("%1\nBM25: %2\n%3")
+                QStringLiteral("%1\nRelevance: %2\n%3")
                     .arg(title)
                     .arg(hit.bm25_score, 0, 'f', 3)
                     .arg(snippet));
         }
 
         const int count = results_list->count();
-        results_list->setVisible(count > 0);
         if (count == 0) {
             search_status_label->setText(QStringLiteral("No full-text matches found."));
             search_status_label->setVisible(true);
         } else {
             search_status_label->setText(
-                QStringLiteral("Showing %1 full-text result(s).").arg(count));
+                QStringLiteral("Showing %1 full-text %2.")
+                    .arg(count)
+                    .arg(count == 1 ? QStringLiteral("match") : QStringLiteral("matches")));
             search_status_label->setVisible(true);
         }
     }
@@ -1277,15 +1670,9 @@ struct ControlSidebar::Impl {
 
     void updateClassCheckboxLabels() {
         for (std::size_t i = 0u; i < core::kStructuralClassCount; ++i) {
-            if (class_checks[i] == nullptr) {
-                continue;
+            if (class_count_labels[i] != nullptr) {
+                class_count_labels[i]->setText(formatWithCommas(class_counts[i]));
             }
-            const auto cls = static_cast<core::StructuralClass>(i);
-            const std::string label = std::format(
-                "{:<22} {:>7}",
-                core::structuralClassName(cls),
-                class_counts[i]);
-            class_checks[i]->setText(toQString(label));
         }
     }
 
@@ -1301,17 +1688,17 @@ struct ControlSidebar::Impl {
         const std::uint32_t n = graph.nodeCount();
         const double lcc_pct =
             (n > 0u) ? (100.0 * static_cast<double>(lcc_count) / static_cast<double>(n)) : 0.0;
-        const std::string text = std::format(
-            "Nodes:       {:>10}\n"
-            "Edges:       {:>10}\n"
-            "LCC Nodes:   {:>10} ({:.1f}%)\n"
-            "Communities: {:>10}",
-            n,
-            graph.edgeCount(),
-            lcc_count,
-            lcc_pct,
-            community_count);
-        dataset_stats_label->setText(toQString(text));
+        const QString text = QStringLiteral(
+            "Articles:    %1\n"
+            "Links:       %2\n"
+            "Main graph:  %3 (%4%)\n"
+            "Communities: %5")
+                                 .arg(formatWithCommas(n),
+                                      formatWithCommas(graph.edgeCount()),
+                                      formatWithCommas(lcc_count),
+                                      QString::number(lcc_pct, 'f', 1),
+                                      formatWithCommas(community_count));
+        dataset_stats_label->setText(text);
     }
 
     void populateRawCategories() {
@@ -1333,7 +1720,8 @@ struct ControlSidebar::Impl {
             const int idx = raw_cat_combo->count() - 1;
             raw_cat_combo->setItemData(
                 idx,
-                QStringLiteral("%1 (%2 articles)").arg(cat_name).arg(entry.article_count),
+                QStringLiteral("%1 (%2 articles)")
+                    .arg(cat_name, formatWithCommas(entry.article_count)),
                 Qt::ToolTipRole);
         }
         raw_cat_combo->setCurrentIndex(-1);
@@ -1362,12 +1750,16 @@ struct ControlSidebar::Impl {
             return;
         }
 
+        const QString count_str = formatWithCommas(res->size());
         raw_cat_status_label->setText(
-            QStringLiteral("Highlighted %1 article(s) in '%2'.").arg(res->size()).arg(cat));
+            QStringLiteral("Highlighted %1 %2 in \"%3\".")
+                .arg(count_str,
+                     res->size() == 1u ? QStringLiteral("article") : QStringLiteral("articles"),
+                     cat));
         raw_cat_status_label->setVisible(true);
         emit owner->highlightSubsetChanged(*res);
         emit owner->statusMessageRequested(
-            QStringLiteral("Category '%1': %2 article(s) highlighted.").arg(cat).arg(res->size()),
+            QStringLiteral("Category \"%1\": %2 articles highlighted.").arg(cat, count_str),
             3000);
     }
 
@@ -1441,7 +1833,7 @@ struct ControlSidebar::Impl {
         const core::DocId start_id = resolveArticleQuery(start_text, explicit_start_id);
         if (!store->graph().validDoc(start_id)) {
             path_result_label->setText(
-                QStringLiteral("Could not resolve start article '%1'.").arg(start_text));
+                QStringLiteral("Could not resolve start article \"%1\".").arg(start_text));
             path_result_label->setVisible(true);
             emit owner->shortestPathHighlighted({});
             return;
@@ -1450,7 +1842,7 @@ struct ControlSidebar::Impl {
         const core::DocId target_id = resolveArticleQuery(target_text, explicit_target_id);
         if (!store->graph().validDoc(target_id)) {
             path_result_label->setText(
-                QStringLiteral("Could not resolve target article '%1'.").arg(target_text));
+                QStringLiteral("Could not resolve target article \"%1\".").arg(target_text));
             path_result_label->setVisible(true);
             emit owner->shortestPathHighlighted({});
             return;
@@ -1477,9 +1869,11 @@ struct ControlSidebar::Impl {
         const QString start_title = toQString(graph.title(start_id));
         const QString target_title = toQString(graph.title(target_id));
         path_result_label->setText(
-            QStringLiteral("Shortest path: %1 hop(s) (%2 -> %3)")
+            QStringLiteral("Shortest path: %1 %2 (%3 -> %4)")
                 .arg(res.distance)
-                .arg(start_title, target_title));
+                .arg(res.distance == 1u ? QStringLiteral("hop") : QStringLiteral("hops"),
+                     start_title,
+                     target_title));
         path_result_label->setVisible(true);
 
         for (std::size_t step = 0u; step < res.path.size(); ++step) {
@@ -1512,6 +1906,7 @@ struct ControlSidebar::Impl {
             path_list->setVisible(false);
         }
         emit owner->shortestPathHighlighted({});
+        emit owner->shortestPathCleared();
     }
 
     void resetHopTableRows() {
@@ -1529,6 +1924,19 @@ struct ControlSidebar::Impl {
             hop_table->setItem(row, 1, count_item);
             hop_table->setItem(row, 2, pct_item);
         }
+    }
+
+    void updateClearHopsAvailability() {
+        if (clear_hops_btn == nullptr) {
+            return;
+        }
+        bool in_hop_color_mode = false;
+        if (color_mode_combo != nullptr) {
+            in_hop_color_mode = static_cast<graph::ColorMode>(
+                                    color_mode_combo->currentData().toInt()) ==
+                                graph::ColorMode::HopDistance;
+        }
+        clear_hops_btn->setEnabled(has_hop_result || in_hop_color_mode);
     }
 
     void updateSelectedControls() {
@@ -1567,6 +1975,14 @@ struct ControlSidebar::Impl {
         }
         cancelPendingHopJob();
 
+        if (color_mode_combo != nullptr) {
+            const auto current_mode =
+                static_cast<graph::ColorMode>(color_mode_combo->currentData().toInt());
+            if (current_mode != graph::ColorMode::HopDistance) {
+                pre_hop_color_mode = current_mode;
+            }
+        }
+
         const storage::MappedGraphStore* target_store = store;
         const core::DocId source = selected_doc_id;
         active_hop_generation = hop_generation;
@@ -1603,15 +2019,65 @@ struct ControlSidebar::Impl {
                     ? (100.0 * static_cast<double>(level.total_count) /
                        static_cast<double>(total_nodes))
                     : 0.0;
-            hop_table->item(row, 1)->setText(QString::number(level.total_count));
-            hop_table->item(row, 2)->setText(toQString(std::format("{:.2f}%", pct)));
+            hop_table->item(row, 1)->setText(formatWithCommas(level.total_count));
+            hop_table->item(row, 2)->setText(QString::number(pct, 'f', 2) + QLatin1Char('%'));
         }
 
+        if (hop_idle_label != nullptr) {
+            hop_idle_label->setVisible(false);
+        }
+        hop_table->setVisible(true);
         hop_articles_list->clear();
         hop_articles_list->setVisible(false);
         hop_articles_hdr->setVisible(false);
+        updateClearHopsAvailability();
 
         emit owner->hopDistancesComputed(last_hop_result.distances);
+    }
+
+    void clearHops() {
+        cancelPendingHopJob();
+        has_hop_result = false;
+        last_hop_result = {};
+        resetHopTableRows();
+
+        if (hop_table != nullptr) {
+            hop_table->clearSelection();
+            hop_table->setVisible(false);
+        }
+        if (hop_idle_label != nullptr) {
+            hop_idle_label->setVisible(true);
+        }
+        if (hop_articles_list != nullptr) {
+            hop_articles_list->clear();
+            hop_articles_list->setVisible(false);
+        }
+        if (hop_articles_hdr != nullptr) {
+            hop_articles_hdr->clear();
+            hop_articles_hdr->setVisible(false);
+        }
+        updateSelectedControls();
+
+        if (color_mode_combo != nullptr) {
+            const auto current_mode =
+                static_cast<graph::ColorMode>(color_mode_combo->currentData().toInt());
+            if (current_mode == graph::ColorMode::HopDistance) {
+                const graph::ColorMode restore_mode =
+                    (pre_hop_color_mode != graph::ColorMode::HopDistance)
+                        ? pre_hop_color_mode
+                        : graph::ColorMode::Community;
+                const int restore_idx =
+                    color_mode_combo->findData(static_cast<int>(restore_mode));
+                if (restore_idx >= 0) {
+                    const QSignalBlocker blocker(color_mode_combo);
+                    color_mode_combo->setCurrentIndex(restore_idx);
+                }
+                emit owner->colorModeChanged(restore_mode);
+            }
+        }
+        updateClearHopsAvailability();
+        emit owner->highlightSubsetChanged({});
+        emit owner->hopsCleared();
     }
 
     void showHopLevelArticles(int row) {
@@ -1626,18 +2092,26 @@ struct ControlSidebar::Impl {
             if (!graph.validDoc(doc_id)) {
                 continue;
             }
+            const QString title_q = toQString(graph.title(doc_id));
             const auto& meta = graph.meta(doc_id);
-            const std::string label =
-                std::format("{}  (in: {})", graph.title(doc_id), meta.in_degree);
-            auto* item = new QListWidgetItem(toQString(label), hop_articles_list);
+            auto* item = new QListWidgetItem(title_q, hop_articles_list);
             item->setData(Qt::UserRole, static_cast<quint32>(doc_id));
+            item->setData(
+                kSecondaryTextRole,
+                formatWithCommas(meta.in_degree) + QStringLiteral(" incoming"));
+            item->setData(
+                Qt::ToolTipRole,
+                QStringLiteral("%1 - %2 incoming, %3 outgoing")
+                    .arg(title_q,
+                         formatWithCommas(meta.in_degree),
+                         formatWithCommas(meta.out_degree)));
         }
 
         hop_articles_hdr->setText(
             QStringLiteral("Hop %1 Top Articles (%2 of %3)")
                 .arg(level.depth)
-                .arg(level.top_ranked.size())
-                .arg(level.total_count));
+                .arg(formatWithCommas(level.top_ranked.size()),
+                     formatWithCommas(level.total_count)));
         hop_articles_hdr->setVisible(true);
         hop_articles_list->setVisible(!level.top_ranked.empty());
 
@@ -1650,6 +2124,13 @@ ControlSidebar::ControlSidebar(theme::BundledFonts fonts, QWidget* parent)
     impl_->fonts = std::move(fonts);
     impl_->owner = this;
     impl_->buildUi();
+
+    const QFontMetrics ui_fm(font());
+    const QFontMetrics mono_fm(QFont(impl_->fonts.mono_family, 9));
+    const int filters_w =
+        ui_fm.horizontalAdvance(QStringLiteral("Disguised dead-end orphans")) +
+        mono_fm.horizontalAdvance(QStringLiteral("999,999")) + 84;
+    setMinimumWidth(std::max(270, filters_w));
 }
 
 ControlSidebar::~ControlSidebar() {
@@ -1702,7 +2183,7 @@ void ControlSidebar::setDataset(
         impl_->leaderboard_model->setGraph(nullptr);
     }
 
-    for (QCheckBox* cb : impl_->class_checks) {
+    for (theme::ThemedCheckBox* cb : impl_->class_checks) {
         if (cb != nullptr) {
             const QSignalBlocker blocker(cb);
             cb->setChecked(true);
@@ -1728,19 +2209,23 @@ void ControlSidebar::setDataset(
         impl_->raw_cat_status_label->clear();
         impl_->raw_cat_status_label->setVisible(false);
     }
+    if (impl_->search_debounce_timer != nullptr) {
+        impl_->search_debounce_timer->stop();
+    }
+    impl_->search_pending = false;
     if (impl_->search_edit != nullptr) {
         const QSignalBlocker blocker(impl_->search_edit);
         impl_->search_edit->clear();
     }
     impl_->results_list->clear();
-    impl_->results_list->setVisible(false);
+    impl_->search_status_label->clear();
     impl_->search_status_label->setVisible(false);
+    if (impl_->search_stack != nullptr) {
+        impl_->search_stack->setCurrentIndex(0);
+    }
 
     impl_->clearShortestPath();
-    impl_->resetHopTableRows();
-    impl_->hop_articles_list->clear();
-    impl_->hop_articles_list->setVisible(false);
-    impl_->hop_articles_hdr->setVisible(false);
+    impl_->clearHops();
 
     impl_->updateClassCheckboxLabels();
     impl_->updateDatasetStats();
@@ -1775,14 +2260,17 @@ void ControlSidebar::setRawCategoryFilter(const QString& raw_category) {
 }
 
 void ControlSidebar::syncColorMode(graph::ColorMode mode) {
-    if (impl_->color_mode_combo == nullptr) {
-        return;
+    if (mode != graph::ColorMode::HopDistance) {
+        impl_->pre_hop_color_mode = mode;
     }
-    const QSignalBlocker blocker(impl_->color_mode_combo);
-    const int idx = impl_->color_mode_combo->findData(static_cast<int>(mode));
-    if (idx >= 0) {
-        impl_->color_mode_combo->setCurrentIndex(idx);
+    if (impl_->color_mode_combo != nullptr) {
+        const QSignalBlocker blocker(impl_->color_mode_combo);
+        const int idx = impl_->color_mode_combo->findData(static_cast<int>(mode));
+        if (idx >= 0) {
+            impl_->color_mode_combo->setCurrentIndex(idx);
+        }
     }
+    impl_->updateClearHopsAvailability();
 }
 
 void ControlSidebar::syncNodeSizingMode(graph::NodeSizingMode mode) {
@@ -1802,6 +2290,14 @@ void ControlSidebar::ensureStructuralClassChecked(core::StructuralClass cls) {
         !impl_->class_checks[idx]->isChecked()) {
         impl_->class_checks[idx]->setChecked(true);
     }
+}
+
+void ControlSidebar::clearHops() {
+    impl_->clearHops();
+}
+
+void ControlSidebar::clearShortestPath() {
+    impl_->clearShortestPath();
 }
 
 std::uint8_t ControlSidebar::structuralClassMask() const noexcept {

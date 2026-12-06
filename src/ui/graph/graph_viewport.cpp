@@ -2,6 +2,7 @@
 
 #include "core/csr_graph.hpp"
 #include "core/types.hpp"
+#include "ui/format_utils.hpp"
 #include "ui/graph/spatial_index.hpp"
 
 #include <QColor>
@@ -9,14 +10,16 @@
 #include <QFont>
 #include <QFontMetricsF>
 #include <QMouseEvent>
+#include <QNativeGestureEvent>
 #include <QOpenGLContext>
+#include <QPaintDevice>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPen>
 #include <QPointF>
 #include <QRectF>
 #include <QString>
 #include <QTimer>
-#include <QToolTip>
 #include <QWheelEvent>
 
 #include <algorithm>
@@ -25,7 +28,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <format>
 #include <limits>
 #include <memory>
 #include <numbers>
@@ -44,6 +46,8 @@ constexpr float kMaxZoom = 250.0f;
 constexpr float kLocalEdgeZoomThreshold = 8.0f;
 constexpr float kClickMaxDragPx = 4.0f;
 constexpr float kPickRadiusPx = 12.0f;
+constexpr float kHoverHysteresisFactor = 1.45f;
+constexpr int kHoverSettleMs = 45;
 constexpr float kFocusMinZoom = 12.0f;
 
 constexpr std::size_t kMaxSelectedEdges = 1500u;
@@ -62,10 +66,12 @@ constexpr std::uint32_t kEgoSpringStepsPerFrame = 4u;
 constexpr std::uint32_t kMaxEgoSpringSteps = 240u;
 constexpr float kEgoConvergenceEps = 1e-4f;
 
-constexpr std::uint32_t kOnPathBit = 1u << 26u;
-constexpr std::uint32_t kOnRaceBit = 1u << 27u;
 constexpr std::uint32_t kVisibleBit = 1u << 24u;
 constexpr std::uint32_t kInLccBit = 1u << 25u;
+constexpr std::uint32_t kOnPathBit = 1u << 26u;
+constexpr std::uint32_t kOnRaceBit = 1u << 27u;
+constexpr std::uint32_t kActiveSelectedBit = 1u << 28u;
+constexpr std::uint32_t kActiveHoverBit = 1u << 29u;
 
 struct NodeInstanceGpu {
     float x = 0.0f;
@@ -75,6 +81,27 @@ struct NodeInstanceGpu {
 };
 
 static_assert(sizeof(NodeInstanceGpu) == 16);
+
+struct ActiveNodeGpu {
+    NodeInstanceGpu node{};
+    std::uint32_t hop_distance = 255u;
+};
+
+static_assert(sizeof(ActiveNodeGpu) == 20);
+
+[[nodiscard]] inline float smoothstep(float edge0, float edge1, float x) noexcept {
+    const float denom = edge1 - edge0;
+    if (denom <= 1e-6f) {
+        return (x >= edge1) ? 1.0f : 0.0f;
+    }
+    const float t = std::clamp((x - edge0) / denom, 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+[[nodiscard]] inline float computeZoomBoost(float z) noexcept {
+    const float inner = 0.84f + 0.22f * std::log2(1.0f + std::max(z, 0.25f));
+    return std::clamp(inner, 0.78f, 1.52f);
+}
 
 struct EdgeInstanceGpu {
     float x0 = 0.0f;
@@ -158,6 +185,9 @@ uniform uint u_sizing_mode;
 uniform uint u_selected_id;
 uniform uint u_hovered_id;
 uniform uint u_has_selection;
+uniform float u_node_size_scale;
+uniform float u_degree_contrast;
+uniform uint u_active_pass;
 
 out vec2 v_local_px;
 out float v_radius_px;
@@ -185,18 +215,41 @@ void main() {
     uint on_path = (a_packed_meta >> 26u) & 1u;
     uint on_race = (a_packed_meta >> 27u) & 1u;
 
-    bool is_selected = (doc_id == u_selected_id);
-    bool is_hovered = (doc_id == u_hovered_id);
+    bool is_selected = (u_active_pass != 0u)
+                           ? (((a_packed_meta >> 28u) & 1u) != 0u)
+                           : (doc_id == u_selected_id);
+    bool is_hovered = (u_active_pass != 0u)
+                          ? (((a_packed_meta >> 29u) & 1u) != 0u)
+                          : (doc_id == u_hovered_id);
 
-    float zoom_boost = clamp(pow(max(u_zoom, 0.25), 0.24), 0.75, 2.25);
-    float base_r = (u_sizing_mode == 0u)
-                       ? mix(2.1, 9.2, pow(clamp(a_degree_norm, 0.0, 1.0), 0.72))
-                       : 3.1;
-    if (in_lcc == 0u && u_sizing_mode == 0u) {
-        base_r = max(base_r * 0.85, 1.8);
+    // Selected and hovered nodes render exclusively in Pass 4 so neighbors never clip their rings.
+    if (u_active_pass == 0u && (is_selected || is_hovered)) {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        v_local_px = vec2(0.0);
+        v_radius_px = 0.0;
+        v_fill_color = vec4(0.0);
+        v_ring_color = vec4(0.0);
+        v_ring_flags = 0u;
+        return;
     }
 
-    float r_px = base_r * zoom_boost;
+    float d_norm = clamp(a_degree_norm, 0.0, 1.0);
+    float contrast_t = clamp((u_degree_contrast - 0.35) / 1.45, 0.0, 1.0);
+    float contrast_exp = mix(1.05, 0.45, contrast_t);
+    float shaped = (d_norm > 1e-5) ? pow(d_norm, contrast_exp) : 0.0;
+    float base_r = (u_sizing_mode == 0u)
+                       ? mix(1.9, 10.0 * u_degree_contrast, shaped) * u_node_size_scale
+                       : 3.0 * u_node_size_scale;
+    if (in_lcc == 0u && u_sizing_mode == 0u) {
+        base_r = max(base_r * 0.85, 1.5 * u_node_size_scale);
+    }
+
+    float zoom_boost = clamp(0.84 + 0.22 * log2(1.0 + max(u_zoom, 0.25)), 0.78, 1.52);
+    float low_deg_t = 1.0 - smoothstep(0.05, 0.25, d_norm);
+    float deep_zoom_t = smoothstep(6.0, 24.0, u_zoom);
+    float taper = mix(1.0, 0.72, low_deg_t * deep_zoom_t);
+
+    float r_px = base_r * zoom_boost * taper;
     if (on_path != 0u || on_race != 0u) {
         r_px = max(r_px * 1.25, 5.2);
     }
@@ -271,12 +324,15 @@ void main() {
         if (u_has_selection != 0u && u_color_mode != 3u) {
             alpha *= 0.82;
         }
+        if (in_lcc == 0u && u_color_mode != 2u) {
+            alpha *= 0.42;
+        }
         if (length(a_pos) > 1.08) {
             alpha *= 0.68;
         }
     }
 
-    float ring_pad = (ring_flags != 0u) ? 3.2 : 1.0;
+    float ring_pad = (ring_flags != 0u) ? 4.6 : 1.0;
     float quad_half_px = r_px + ring_pad + 1.5;
 
     vec2 ndc_center = (a_pos - u_camera_center) * u_world_to_ndc;
@@ -322,18 +378,17 @@ void main() {
     float aa = max(fwidth(dist), 0.45);
 
     if (v_ring_flags != 0u) {
-        float inner_r = max(v_radius_px - 1.4, 1.0);
-        float outer_r = v_radius_px + 2.4;
-        float outer_cov = 1.0 - smoothstep(outer_r - aa, outer_r + aa, dist);
+        float core_r = v_radius_px;
+        float gap_outer_r = v_radius_px + 1.7;
+        float ring_outer_r = v_radius_px + 4.1;
+        float outer_cov = 1.0 - smoothstep(ring_outer_r - aa, ring_outer_r + aa, dist);
         if (outer_cov <= 0.004) {
             discard;
         }
-        float ring_mix = smoothstep(inner_r - aa, inner_r + aa, dist);
-        vec3 gap_rgb = mix(v_fill_color.rgb, u_canvas_bg.rgb, 0.35);
-        float gap_mask = smoothstep(v_radius_px - 0.6 - aa, v_radius_px - 0.6 + aa, dist) *
-                         (1.0 - smoothstep(v_radius_px + 0.5 - aa, v_radius_px + 0.5 + aa, dist));
-        vec3 col = mix(v_fill_color.rgb, v_ring_color.rgb, ring_mix);
-        col = mix(col, gap_rgb, gap_mask * 0.45);
+        float in_gap = smoothstep(core_r - aa, core_r + aa, dist);
+        float in_ring = smoothstep(gap_outer_r - aa, gap_outer_r + aa, dist);
+        vec3 col = mix(v_fill_color.rgb, u_canvas_bg.rgb, in_gap);
+        col = mix(col, v_ring_color.rgb, in_ring);
         frag_color = vec4(col, outer_cov);
         return;
     }
@@ -597,6 +652,9 @@ uniform uint u_sizing_mode;
 uniform uint u_selected_id;
 uniform uint u_hovered_id;
 uniform uint u_has_selection;
+uniform float u_glow_intensity;
+uniform float u_node_size_scale;
+uniform float u_degree_contrast;
 
 out vec2 v_uv;
 out vec4 v_halo_color;
@@ -616,7 +674,7 @@ void main() {
     bool is_selected = (doc_id == u_selected_id);
     bool is_hovered = (doc_id == u_hovered_id);
 
-    if (a_degree_norm <= 0.25 && !is_selected && !is_hovered &&
+    if (a_degree_norm <= 0.12 && !is_selected && !is_hovered &&
         on_path == 0u && on_race == 0u) {
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         v_uv = vec2(0.0);
@@ -629,14 +687,30 @@ void main() {
     uint s_cls = (a_packed_meta >> 21u) & 7u;
     uint in_lcc = (a_packed_meta >> 25u) & 1u;
 
-    float zoom_boost = clamp(pow(max(u_zoom, 0.25), 0.24), 0.75, 2.25);
+    float d_norm = clamp(a_degree_norm, 0.0, 1.0);
+    float contrast_t = clamp((u_degree_contrast - 0.35) / 1.45, 0.0, 1.0);
+    float contrast_exp = mix(1.05, 0.45, contrast_t);
+    float shaped = (d_norm > 1e-5) ? pow(d_norm, contrast_exp) : 0.0;
     float base_r = (u_sizing_mode == 0u)
-                       ? mix(2.1, 9.2, pow(clamp(a_degree_norm, 0.0, 1.0), 0.72))
-                       : 3.1;
+                       ? mix(1.9, 10.0 * u_degree_contrast, shaped) * u_node_size_scale
+                       : 3.0 * u_node_size_scale;
     if (in_lcc == 0u && u_sizing_mode == 0u) {
-        base_r = max(base_r * 0.85, 1.8);
+        base_r = max(base_r * 0.85, 1.5 * u_node_size_scale);
     }
-    float r_px = base_r * zoom_boost;
+    float zoom_boost = clamp(0.84 + 0.22 * log2(1.0 + max(u_zoom, 0.25)), 0.78, 1.52);
+    float low_deg_t = 1.0 - smoothstep(0.05, 0.25, d_norm);
+    float deep_zoom_t = smoothstep(6.0, 24.0, u_zoom);
+    float taper = mix(1.0, 0.72, low_deg_t * deep_zoom_t);
+    float r_px = base_r * zoom_boost * taper;
+    if (on_path != 0u || on_race != 0u) {
+        r_px = max(r_px * 1.25, 5.2);
+    }
+    if (is_hovered) {
+        r_px = max(r_px * 1.35, 6.8);
+    }
+    if (is_selected) {
+        r_px = max(r_px * 1.50, 8.0);
+    }
 
     vec3 halo_rgb = u_node_default.rgb;
     if (u_color_mode == 0u) {
@@ -659,35 +733,46 @@ void main() {
         }
     }
 
-    float hub_t = clamp((a_degree_norm - 0.25) / 0.75, 0.0, 1.0);
-    float halo_alpha = mix(0.16, 0.32, hub_t);
-    float halo_r_px = r_px * mix(2.2, 2.9, hub_t) + 3.0;
+    float hub_t = clamp((a_degree_norm - 0.12) / 0.88, 0.0, 1.0);
+    float hub_ramp = (hub_t > 1e-5) ? pow(hub_t, 1.15) : 0.0;
+    float macro_att = mix(0.42, 1.0, clamp((u_zoom - 0.8) / 6.0, 0.0, 1.0));
+    float halo_alpha = mix(0.04, 0.22, hub_ramp) * macro_att * u_glow_intensity;
+    float halo_r_px = r_px * mix(1.9, 2.75, hub_ramp) + 2.5 * u_node_size_scale;
+
+    if (in_lcc == 0u && u_color_mode != 2u && !is_selected && !is_hovered &&
+        on_path == 0u && on_race == 0u) {
+        halo_alpha *= 0.30;
+    }
 
     if (u_color_mode == 3u && a_hop_distance > 10u) {
         halo_alpha *= 0.18;
     } else if (u_has_selection != 0u) {
-        halo_alpha *= 0.75;
+        halo_alpha *= 0.78;
     }
 
+    float active_glow_scale = clamp(u_glow_intensity, 0.35, 1.25);
     if (on_path != 0u) {
         halo_rgb = u_edge_path.rgb;
-        halo_alpha = 0.34;
+        halo_alpha = 0.28 * active_glow_scale;
         halo_r_px = max(r_px * 2.7, 15.0);
     }
     if (on_race != 0u) {
         halo_rgb = u_edge_race.rgb;
-        halo_alpha = 0.34;
+        halo_alpha = 0.28 * active_glow_scale;
         halo_r_px = max(r_px * 2.7, 15.0);
     }
     if (is_hovered) {
         halo_rgb = u_node_hover.rgb;
-        halo_alpha = 0.45;
+        halo_alpha = 0.34 * active_glow_scale;
         halo_r_px = max(r_px * 3.0, 18.0);
     }
     if (is_selected) {
         halo_rgb = u_node_selected.rgb;
-        halo_alpha = 0.45;
+        halo_alpha = 0.36 * active_glow_scale;
         halo_r_px = max(r_px * 3.2, 22.0);
+    }
+    if (u_params.x <= 0.5 && !is_selected && !is_hovered && on_path == 0u && on_race == 0u) {
+        halo_alpha *= 0.75;
     }
 
     vec2 ndc_center = (a_pos - u_camera_center) * u_world_to_ndc;
@@ -701,6 +786,21 @@ void main() {
 
 constexpr const char* kGlowFragmentShader = R"glsl(
 #version 330 core
+
+layout(std140) uniform ThemeBlock {
+    vec4 u_canvas_bg;
+    vec4 u_node_default;
+    vec4 u_node_selected;
+    vec4 u_node_hover;
+    vec4 u_edge_outgoing;
+    vec4 u_edge_incoming;
+    vec4 u_edge_mutual;
+    vec4 u_edge_path;
+    vec4 u_edge_race;
+    vec4 u_params;
+    vec4 u_categories[13];
+    vec4 u_structural_classes[7];
+};
 
 in vec2 v_uv;
 in vec4 v_halo_color;
@@ -717,7 +817,11 @@ void main() {
     if (alpha <= 0.002) {
         discard;
     }
-    frag_color = vec4(v_halo_color.rgb, alpha);
+    if (u_params.x > 0.5) {
+        frag_color = vec4(v_halo_color.rgb * alpha, alpha);
+    } else {
+        frag_color = vec4(v_halo_color.rgb, alpha);
+    }
 }
 )glsl";
 
@@ -771,8 +875,19 @@ struct GraphViewport::Impl {
     int category_filter = -1;
     bool interaction_locked = false;
 
+    bool glow_enabled = true;
+    float glow_intensity = 0.70f;
+    float node_size_scale = 1.00f;
+    float degree_contrast = 1.00f;
+    bool show_detached_orphans = true;
+    NavigationMode navigation_mode = NavigationMode::Auto;
+    QString status_overlay_text;
+
     core::DocId selected_id = core::kInvalidDocId;
     core::DocId hovered_id = core::kInvalidDocId;
+    core::DocId pending_hover_id = core::kInvalidDocId;
+    QPointF hover_cursor_pos{};
+    QTimer* hover_settle_timer = nullptr;
 
     std::vector<core::DocId> optimal_path;
     std::vector<core::DocId> player_trail;
@@ -839,6 +954,9 @@ struct GraphViewport::Impl {
     GLuint hop_vbo = 0u;
     GLsizei node_gpu_count = 0;
 
+    GLuint active_node_vao = 0u;
+    GLuint active_node_vbo = 0u;
+
     GLuint glow_program = 0u;
 
     GLuint backbone_program = 0u;
@@ -860,6 +978,9 @@ struct GraphViewport::Impl {
     GLint u_node_selected_id = -1;
     GLint u_node_hovered_id = -1;
     GLint u_node_has_selection = -1;
+    GLint u_node_size_scale = -1;
+    GLint u_node_degree_contrast = -1;
+    GLint u_node_active_pass = -1;
 
     GLint u_glow_camera_center = -1;
     GLint u_glow_world_to_ndc = -1;
@@ -870,6 +991,9 @@ struct GraphViewport::Impl {
     GLint u_glow_selected_id = -1;
     GLint u_glow_hovered_id = -1;
     GLint u_glow_has_selection = -1;
+    GLint u_glow_intensity = -1;
+    GLint u_glow_node_size_scale = -1;
+    GLint u_glow_degree_contrast = -1;
 
     GLint u_backbone_camera_center = -1;
     GLint u_backbone_world_to_ndc = -1;
@@ -907,6 +1031,9 @@ struct GraphViewport::Impl {
 
     [[nodiscard]] bool passesAttributeFilters(
         core::DocId id, const core::NodeMeta& meta) const noexcept {
+        if (!show_detached_orphans && !meta.isInLargestComponent()) {
+            return false;
+        }
         if (!isClassAllowed(structural_mask, meta.structural_class)) {
             return false;
         }
@@ -918,6 +1045,123 @@ struct GraphViewport::Impl {
             return false;
         }
         return true;
+    }
+
+    [[nodiscard]] float computeNodeRadiusPx(core::DocId doc_id) const noexcept {
+        const float deg_norm = (doc_id < nodes_staging.size())
+                                   ? nodes_staging[doc_id].degree_norm
+                                   : 0.0f;
+        const bool in_lcc = (doc_id < nodes_staging.size())
+                                ? ((nodes_staging[doc_id].packed_meta & kInLccBit) != 0u)
+                                : true;
+        const float d_norm = std::clamp(deg_norm, 0.0f, 1.0f);
+        float base_r = 3.0f * node_size_scale;
+        if (sizing_mode == NodeSizingMode::DegreeScaled) {
+            const float contrast_t = std::clamp((degree_contrast - 0.35f) / 1.45f, 0.0f, 1.0f);
+            const float contrast_exp = 1.05f + (0.45f - 1.05f) * contrast_t;
+            const float shaped = (d_norm > 1e-5f) ? std::pow(d_norm, contrast_exp) : 0.0f;
+            base_r = (1.9f + (10.0f * degree_contrast - 1.9f) * shaped) * node_size_scale;
+            if (!in_lcc) {
+                base_r = std::max(base_r * 0.85f, 1.5f * node_size_scale);
+            }
+        }
+        const float low_deg_t = 1.0f - smoothstep(0.05f, 0.25f, d_norm);
+        const float deep_zoom_t = smoothstep(6.0f, 24.0f, zoom);
+        const float taper = 1.0f + (0.72f - 1.0f) * (low_deg_t * deep_zoom_t);
+
+        float r_px = base_r * computeZoomBoost(zoom) * taper;
+        const std::uint32_t meta =
+            (doc_id < nodes_staging.size()) ? nodes_staging[doc_id].packed_meta : 0u;
+        if ((meta & (kOnPathBit | kOnRaceBit)) != 0u) {
+            r_px = std::max(r_px * 1.25f, 5.2f);
+        }
+        if (doc_id == hovered_id) {
+            r_px = std::max(r_px * 1.35f, 6.8f);
+        }
+        if (doc_id == selected_id) {
+            r_px = std::max(r_px * 1.50f, 8.0f);
+        }
+        return r_px;
+    }
+
+    [[nodiscard]] QFont makeDipFont(
+        const QString& family, double px, QFont::Weight weight, const QPaintDevice& pd) const {
+        QFont f(family);
+        const double dpi = static_cast<double>(std::max(pd.logicalDpiY(), 72));
+        f.setPointSizeF(px * 72.0 / dpi);
+        f.setWeight(weight);
+        return f;
+    }
+
+    void clearHoverState(GraphViewport& viewport) {
+        if (hover_settle_timer != nullptr) {
+            hover_settle_timer->stop();
+        }
+        pending_hover_id = core::kInvalidDocId;
+        if (hovered_id != core::kInvalidDocId) {
+            hovered_id = core::kInvalidDocId;
+            viewport.update();
+        }
+    }
+
+    void applyPendingHover(GraphViewport& viewport) {
+        if (interaction_locked || dragging || store == nullptr || !store->isLoaded()) {
+            clearHoverState(viewport);
+            return;
+        }
+        core::DocId resolved = pending_hover_id;
+        if (resolved != core::kInvalidDocId &&
+            (!store->graph().validDoc(resolved) || !isNodeVisible(resolved))) {
+            resolved = core::kInvalidDocId;
+            pending_hover_id = core::kInvalidDocId;
+        }
+        if (resolved == hovered_id) {
+            return;
+        }
+        hovered_id = resolved;
+        if (hovered_id != core::kInvalidDocId) {
+            emit viewport.nodeHovered(static_cast<std::uint32_t>(hovered_id));
+        }
+        viewport.update();
+    }
+
+    void applyCursorAnchoredZoom(
+        const QPointF& cursor, float factor, bool smooth_animate, float vw, float vh) {
+        const float base_scale = std::max(computeBaseScale(vw, vh), 1e-5f);
+        if (smooth_animate) {
+            const core::Vec2f anchor =
+                screenToWorld(cursor, target_center_x, target_center_y, target_zoom, vw, vh);
+            const float next_zoom = std::clamp(target_zoom * factor, kMinZoom, kMaxZoom);
+            const float next_scale = next_zoom * base_scale;
+
+            target_zoom = next_zoom;
+            target_center_x =
+                anchor.x - (static_cast<float>(cursor.x()) - 0.5f * vw) / next_scale;
+            target_center_y =
+                anchor.y + (static_cast<float>(cursor.y()) - 0.5f * vh) / next_scale;
+            camera_anim_active = true;
+            updateAnimTimerState();
+            return;
+        }
+
+        const float prev_zoom = zoom;
+        const core::Vec2f anchor = screenToWorld(cursor, center_x, center_y, zoom, vw, vh);
+        const float next_zoom = std::clamp(zoom * factor, kMinZoom, kMaxZoom);
+        const float next_scale = next_zoom * base_scale;
+
+        zoom = next_zoom;
+        center_x = anchor.x - (static_cast<float>(cursor.x()) - 0.5f * vw) / next_scale;
+        center_y = anchor.y + (static_cast<float>(cursor.y()) - 0.5f * vh) / next_scale;
+        target_zoom = zoom;
+        target_center_x = center_x;
+        target_center_y = center_y;
+        camera_anim_active = false;
+        updateAnimTimerState();
+
+        if (view_mode == ViewMode::GlobalMap &&
+            (prev_zoom >= kLocalEdgeZoomThreshold || zoom >= kLocalEdgeZoomThreshold)) {
+            edges_dirty = true;
+        }
     }
 
     void updateAnimTimerState() {
@@ -1001,7 +1245,12 @@ struct GraphViewport::Impl {
 
         if (hovered_id != core::kInvalidDocId && !isNodeVisible(hovered_id)) {
             hovered_id = core::kInvalidDocId;
-            QToolTip::hideText();
+        }
+        if (pending_hover_id != core::kInvalidDocId && !isNodeVisible(pending_hover_id)) {
+            pending_hover_id = core::kInvalidDocId;
+            if (hover_settle_timer != nullptr) {
+                hover_settle_timer->stop();
+            }
         }
     }
 
@@ -1681,7 +1930,250 @@ struct GraphViewport::Impl {
         backbone_dirty = true;
     }
 
-    void drawHubLabels(QWidget& target, float vw, float vh) const {
+    [[nodiscard]] QRectF computeStatusOverlayLayout(
+        const QPaintDevice& pd, float vw, float vh,
+        QString* out_elided = nullptr, QFont* out_font = nullptr) const {
+        if (status_overlay_text.isEmpty()) {
+            return {};
+        }
+        const double view_w = static_cast<double>(vw);
+        const double view_h = static_cast<double>(vh);
+        if (view_w < 80.0 || view_h < 50.0) {
+            return {};
+        }
+        const QFont mono_font =
+            makeDipFont(QStringLiteral("IBM Plex Mono"), 10.5, QFont::Normal, pd);
+        const QFontMetricsF fm(mono_font, &pd);
+        constexpr double kMargin = 12.0;
+        constexpr double kPadX = 10.0;
+        constexpr double kPadY = 5.0;
+        const double max_text_w = std::max(40.0, view_w - 2.0 * kMargin - 2.0 * kPadX);
+        const QString elided = fm.elidedText(status_overlay_text, Qt::ElideRight, max_text_w);
+        if (elided.isEmpty()) {
+            return {};
+        }
+        const double badge_w = fm.horizontalAdvance(elided) + 2.0 * kPadX;
+        const double badge_h = fm.height() + 2.0 * kPadY;
+        const QRectF rect(kMargin, view_h - kMargin - badge_h, badge_w, badge_h);
+        if (out_elided != nullptr) {
+            *out_elided = elided;
+        }
+        if (out_font != nullptr) {
+            *out_font = mono_font;
+        }
+        return rect;
+    }
+
+    void drawStatusOverlay(
+        QPainter& painter, const QPaintDevice& pd, float vw, float vh) const {
+        QString elided;
+        QFont mono_font;
+        const QRectF rect = computeStatusOverlayLayout(pd, vw, vh, &elided, &mono_font);
+        if (rect.isEmpty() || elided.isEmpty()) {
+            return;
+        }
+
+        QColor bg = theme.panel_bg;
+        bg.setAlpha(209);
+        QColor border = theme.border;
+        border.setAlpha(220);
+
+        painter.setBrush(bg);
+        painter.setPen(QPen(border, 1.0));
+        painter.drawRoundedRect(rect, 5.0, 5.0);
+
+        painter.setFont(mono_font);
+        painter.setPen(theme.text_secondary);
+        painter.drawText(rect, Qt::AlignCenter, elided);
+    }
+
+    [[nodiscard]] QRectF computeHoverCardRect(
+        const QPaintDevice& pd, float vw, float vh, const QRectF& status_rect,
+        QString* out_title = nullptr, QString* out_meta = nullptr,
+        QFont* out_title_font = nullptr, QFont* out_meta_font = nullptr) const {
+        if (interaction_locked || store == nullptr || !store->isLoaded() ||
+            !store->graph().validDoc(hovered_id) || !isNodeVisible(hovered_id) ||
+            hovered_id >= active_coords.size()) {
+            return {};
+        }
+        const core::Vec2f& wp = active_coords[hovered_id];
+        if (!std::isfinite(wp.x) || !std::isfinite(wp.y)) {
+            return {};
+        }
+        const double view_w = static_cast<double>(vw);
+        const double view_h = static_cast<double>(vh);
+        if (view_w < 120.0 || view_h < 80.0) {
+            return {};
+        }
+
+        const float scale = std::max(zoom * computeBaseScale(vw, vh), 1e-5f);
+        const double sx =
+            0.5 * view_w + static_cast<double>(wp.x - center_x) * static_cast<double>(scale);
+        const double sy =
+            0.5 * view_h - static_cast<double>(wp.y - center_y) * static_cast<double>(scale);
+        if (sx < -60.0 || sx > view_w + 60.0 || sy < -60.0 || sy > view_h + 60.0) {
+            return {};
+        }
+
+        const auto& graph = store->graph();
+        const std::string_view title_sv = graph.title(hovered_id);
+        const QString raw_title =
+            title_sv.empty()
+                ? QStringLiteral("Untitled")
+                : QString::fromUtf8(title_sv.data(), static_cast<qsizetype>(title_sv.size()));
+        const auto& meta = graph.meta(hovered_id);
+        const std::string_view cat_sv = core::categoryName(meta.primary_category_id);
+        const QString group_name =
+            (color_mode == ColorMode::StructuralClass)
+                ? humanStructuralClassSingular(meta.structuralClassEnum())
+                : QString::fromUtf8(cat_sv.data(), static_cast<qsizetype>(cat_sv.size()));
+        QString meta_line = QStringLiteral("%1 \u00B7 %2 incoming \u00B7 %3 outgoing")
+                                .arg(group_name,
+                                     formatWithCommas(static_cast<std::uint64_t>(meta.in_degree)),
+                                     formatWithCommas(static_cast<std::uint64_t>(meta.out_degree)));
+        if (color_mode == ColorMode::HopDistance && hovered_id < hop_distances.size() &&
+            hop_distances[hovered_id] <= 10u) {
+            const std::uint8_t hops = hop_distances[hovered_id];
+            meta_line += (hops == 1u)
+                             ? QStringLiteral(" \u00B7 1 hop")
+                             : QStringLiteral(" \u00B7 %1 hops").arg(hops);
+        }
+
+        const QFont title_font = makeDipFont(label_font_family, 12.5, QFont::DemiBold, pd);
+        const QFont meta_font = makeDipFont(label_font_family, 11.0, QFont::Normal, pd);
+        const QFontMetricsF title_fm(title_font, &pd);
+        const QFontMetricsF meta_fm(meta_font, &pd);
+
+        constexpr double kMargin = 14.0;
+        constexpr double kPadX = 12.0;
+        constexpr double kPadY = 8.0;
+        constexpr double kLineGap = 3.0;
+        const double max_card_w = std::max(140.0, std::min(360.0, view_w - 2.0 * kMargin));
+        const double max_text_w = std::max(80.0, max_card_w - 2.0 * kPadX);
+
+        const QString elided_title = title_fm.elidedText(raw_title, Qt::ElideRight, max_text_w);
+        const QString elided_meta = meta_fm.elidedText(meta_line, Qt::ElideRight, max_text_w);
+
+        const double content_w = std::max(
+            title_fm.horizontalAdvance(elided_title),
+            meta_fm.horizontalAdvance(elided_meta));
+        const double card_w = std::clamp(content_w + 2.0 * kPadX, 120.0, max_card_w);
+        const double card_h =
+            2.0 * kPadY + title_fm.height() + kLineGap + meta_fm.height();
+
+        const double r_px = static_cast<double>(computeNodeRadiusPx(hovered_id));
+        const double offset = r_px + 14.0;
+
+        const std::array<QPointF, 4> candidates = {
+            QPointF(sx + offset, sy - 0.5 * card_h),
+            QPointF(sx - offset - card_w, sy - 0.5 * card_h),
+            QPointF(sx - 0.5 * card_w, sy - offset - card_h),
+            QPointF(sx - 0.5 * card_w, sy + offset),
+        };
+
+        auto isClearRect = [&](const QRectF& r) -> bool {
+            if (r.left() < kMargin || r.right() > view_w - kMargin ||
+                r.top() < kMargin || r.bottom() > view_h - kMargin) {
+                return false;
+            }
+            if (!status_rect.isEmpty() &&
+                r.intersects(status_rect.adjusted(-8.0, -8.0, 8.0, 8.0))) {
+                return false;
+            }
+            if (r.top() < 52.0 && (r.left() < 160.0 || r.right() > view_w - 160.0)) {
+                return false;
+            }
+            return true;
+        };
+
+        QRectF chosen;
+        for (const QPointF& top_left : candidates) {
+            const QRectF cand(top_left.x(), top_left.y(), card_w, card_h);
+            if (isClearRect(cand)) {
+                chosen = cand;
+                break;
+            }
+        }
+        if (chosen.isEmpty()) {
+            const double max_x = std::max(kMargin, view_w - kMargin - card_w);
+            const double max_y = std::max(kMargin, view_h - kMargin - card_h);
+            const double cx = std::clamp(sx + offset, kMargin, max_x);
+            const double cy = std::clamp(sy - 0.5 * card_h, kMargin, max_y);
+            chosen = QRectF(cx, cy, card_w, card_h);
+            if (!status_rect.isEmpty() &&
+                chosen.intersects(status_rect.adjusted(-8.0, -8.0, 8.0, 8.0))) {
+                const double above_y = std::max(kMargin, status_rect.top() - 8.0 - card_h);
+                chosen.moveTop(above_y);
+            }
+        }
+
+        if (out_title != nullptr) {
+            *out_title = elided_title;
+        }
+        if (out_meta != nullptr) {
+            *out_meta = elided_meta;
+        }
+        if (out_title_font != nullptr) {
+            *out_title_font = title_font;
+        }
+        if (out_meta_font != nullptr) {
+            *out_meta_font = meta_font;
+        }
+        return chosen;
+    }
+
+    void drawHoverCard(
+        QPainter& painter, const QPaintDevice& pd, float vw, float vh,
+        const QRectF& status_rect) const {
+        QString title_text;
+        QString meta_text;
+        QFont title_font;
+        QFont meta_font;
+        const QRectF card_rect = computeHoverCardRect(
+            pd, vw, vh, status_rect, &title_text, &meta_text, &title_font, &meta_font);
+        if (card_rect.isEmpty()) {
+            return;
+        }
+
+        QColor bg = theme.elevated_bg;
+        bg.setAlpha(242);
+        QColor border = theme.border_strong;
+        border.setAlpha(230);
+
+        painter.setBrush(bg);
+        painter.setPen(QPen(border, 1.0));
+        painter.drawRoundedRect(card_rect, 7.0, 7.0);
+
+        constexpr double kPadX = 12.0;
+        constexpr double kPadY = 8.0;
+        constexpr double kLineGap = 3.0;
+        const QFontMetricsF title_fm(title_font, &pd);
+        const QFontMetricsF meta_fm(meta_font, &pd);
+        const double text_w = std::max(40.0, card_rect.width() - 2.0 * kPadX);
+
+        const QRectF title_rect(
+            card_rect.left() + kPadX,
+            card_rect.top() + kPadY,
+            text_w,
+            title_fm.height());
+        const QRectF meta_rect(
+            card_rect.left() + kPadX,
+            title_rect.bottom() + kLineGap,
+            text_w,
+            meta_fm.height());
+
+        painter.setFont(title_font);
+        painter.setPen(theme.text_primary);
+        painter.drawText(title_rect, Qt::AlignLeft | Qt::AlignVCenter, title_text);
+
+        painter.setFont(meta_font);
+        painter.setPen(theme.text_secondary);
+        painter.drawText(meta_rect, Qt::AlignLeft | Qt::AlignVCenter, meta_text);
+    }
+
+    void drawHubLabels(
+        QPainter& painter, const QPaintDevice& pd, float vw, float vh,
+        const QRectF& status_rect, const QRectF& hover_card_rect) const {
         if (store == nullptr || !store->isLoaded()) {
             return;
         }
@@ -1693,49 +2185,68 @@ struct GraphViewport::Impl {
         }
 
         const float scale = std::max(zoom * computeBaseScale(vw, vh), 1e-5f);
-        const float zoom_boost = std::clamp(std::pow(std::max(zoom, 0.25f), 0.24f), 0.75f, 2.25f);
 
-        QFont hub_font(label_font_family);
-        hub_font.setPixelSize(10);
-        hub_font.setWeight(QFont::Medium);
+        const QFont priority_font =
+            makeDipFont(label_font_family, 12.5, QFont::DemiBold, pd);
+        const QFont hub_font =
+            makeDipFont(label_font_family, 11.0, QFont::Medium, pd);
+        const QFont local_font =
+            makeDipFont(label_font_family, 10.5, QFont::Normal, pd);
 
-        QFont priority_font(label_font_family);
-        priority_font.setPixelSize(10);
-        priority_font.setWeight(QFont::DemiBold);
+        const QFontMetricsF priority_fm(priority_font, &pd);
+        const QFontMetricsF hub_fm(hub_font, &pd);
+        const QFontMetricsF local_fm(local_font, &pd);
 
-        const QFontMetricsF hub_fm(hub_font);
-        const QFontMetricsF priority_fm(priority_font);
-
+        enum class LabelTier : std::uint8_t {
+            Priority = 0,
+            TopHub = 1,
+            Local = 2,
+        };
         struct LabelCandidate {
             core::DocId doc_id = core::kInvalidDocId;
-            bool is_priority = false;
+            LabelTier tier = LabelTier::Local;
         };
         const auto& pool = (view_mode == ViewMode::LocalEgo) ? ego_nodes : top_label_hubs;
         std::vector<LabelCandidate> candidates;
         candidates.reserve(pool.size() + 2u);
 
         if (graph.validDoc(selected_id) && isNodeVisible(selected_id)) {
-            candidates.push_back({selected_id, true});
+            candidates.push_back({selected_id, LabelTier::Priority});
         }
         if (graph.validDoc(hovered_id) && hovered_id != selected_id && isNodeVisible(hovered_id)) {
-            candidates.push_back({hovered_id, true});
+            candidates.push_back({hovered_id, LabelTier::Priority});
         }
-        for (const core::DocId cand_id : pool) {
+        for (std::size_t idx = 0u; idx < pool.size(); ++idx) {
+            const core::DocId cand_id = pool[idx];
             if (cand_id == selected_id || cand_id == hovered_id || !isNodeVisible(cand_id)) {
                 continue;
             }
-            candidates.push_back({cand_id, false});
+            const float deg_norm = (cand_id < nodes_staging.size())
+                                       ? nodes_staging[cand_id].degree_norm
+                                       : 0.0f;
+            const bool is_top_hub = (view_mode == ViewMode::LocalEgo)
+                                        ? (idx <= 8u || deg_norm >= 0.50f)
+                                        : (idx < 32u || deg_norm >= 0.55f);
+            candidates.push_back({cand_id, is_top_hub ? LabelTier::TopHub : LabelTier::Local});
         }
 
         struct PlacedLabel {
-            QRectF rect;
+            double text_x = 0.0;
+            double baseline_y = 0.0;
             QString text;
-            bool is_priority = false;
+            LabelTier tier = LabelTier::Local;
         };
         std::vector<QRectF> placed_rects;
         std::vector<PlacedLabel> draw_list;
-        placed_rects.reserve(kMaxRenderedLabels);
+        placed_rects.reserve(kMaxRenderedLabels + 2u);
         draw_list.reserve(kMaxRenderedLabels);
+
+        if (!status_rect.isEmpty()) {
+            placed_rects.push_back(status_rect);
+        }
+        if (!hover_card_rect.isEmpty()) {
+            placed_rects.push_back(hover_card_rect);
+        }
 
         const double view_w = static_cast<double>(vw);
         const double view_h = static_cast<double>(vh);
@@ -1758,96 +2269,101 @@ struct GraphViewport::Impl {
                 continue;
             }
 
-            const float deg_norm = (cand.doc_id < nodes_staging.size())
-                                       ? nodes_staging[cand.doc_id].degree_norm
-                                       : 0.0f;
-            const float base_r =
-                (sizing_mode == NodeSizingMode::DegreeScaled)
-                    ? (2.1f + (9.2f - 2.1f) * std::pow(std::clamp(deg_norm, 0.0f, 1.0f), 0.72f))
-                    : 3.1f;
-            double r_px = static_cast<double>(base_r * zoom_boost);
-            if (cand.doc_id == selected_id) {
-                r_px = std::max(r_px * 1.50, 8.0);
-            } else if (cand.doc_id == hovered_id) {
-                r_px = std::max(r_px * 1.35, 6.8);
-            }
-
+            const double r_px = static_cast<double>(computeNodeRadiusPx(cand.doc_id));
             const std::string_view title_sv = graph.title(cand.doc_id);
             if (title_sv.empty()) {
                 continue;
             }
-            const QFontMetricsF& fm = cand.is_priority ? priority_fm : hub_fm;
+            const QFontMetricsF& fm =
+                (cand.tier == LabelTier::Priority)
+                    ? priority_fm
+                    : ((cand.tier == LabelTier::TopHub) ? hub_fm : local_fm);
             const QString raw_title = QString::fromUtf8(
                 title_sv.data(), static_cast<qsizetype>(title_sv.size()));
-            const QString elided = fm.elidedText(raw_title, Qt::ElideRight, 168.0);
+            const double max_label_w = (cand.tier == LabelTier::Priority) ? 188.0 : 168.0;
+            const QString elided = fm.elidedText(raw_title, Qt::ElideRight, max_label_w);
             if (elided.isEmpty()) {
                 continue;
             }
 
-            constexpr double kPadX = 6.0;
+            constexpr double kPadX = 2.5;
             constexpr double kPadY = 2.0;
-            const double pill_w = fm.horizontalAdvance(elided) + 2.0 * kPadX;
-            const double pill_h = fm.height() + 2.0 * kPadY;
+            const double box_w = fm.horizontalAdvance(elided) + 2.0 * kPadX;
+            const double box_h = fm.height() + 2.0 * kPadY;
 
-            double pill_x = sx - 0.5 * pill_w;
-            double pill_y = sy + r_px + 4.0;
-            if (pill_y + pill_h > view_h - 4.0) {
-                pill_y = sy - r_px - 4.0 - pill_h;
+            const bool is_priority = (cand.tier == LabelTier::Priority);
+            const std::array<QPointF, 2> try_positions = {
+                QPointF(sx - 0.5 * box_w, sy + r_px + 4.0),
+                QPointF(sx - 0.5 * box_w, sy - r_px - 4.0 - box_h),
+            };
+
+            QRectF chosen_rect;
+            for (const QPointF& pos_tl : try_positions) {
+                double lx = pos_tl.x();
+                double ly = pos_tl.y();
+                if (is_priority && sx >= 0.0 && sx <= view_w && sy >= 0.0 && sy <= view_h) {
+                    lx = std::clamp(lx, 6.0, std::max(6.0, view_w - 6.0 - box_w));
+                    ly = std::clamp(ly, 6.0, std::max(6.0, view_h - 6.0 - box_h));
+                } else if (lx < 6.0 || lx + box_w > view_w - 6.0 ||
+                           ly < 6.0 || ly + box_h > view_h - 6.0) {
+                    continue;
+                }
+
+                const QRectF cand_rect(lx, ly, box_w, box_h);
+                const QRectF padded_rect = cand_rect.adjusted(
+                    -kLabelPaddingPx, -kLabelPaddingPx, kLabelPaddingPx, kLabelPaddingPx);
+                const bool overlaps = std::ranges::any_of(
+                    placed_rects,
+                    [&padded_rect](const QRectF& existing) {
+                        return padded_rect.intersects(existing);
+                    });
+                if (!overlaps) {
+                    chosen_rect = cand_rect;
+                    break;
+                }
             }
 
-            if (cand.is_priority && sx >= 0.0 && sx <= view_w && sy >= 0.0 && sy <= view_h) {
-                pill_x = std::clamp(pill_x, 4.0, std::max(4.0, view_w - 4.0 - pill_w));
-                pill_y = std::clamp(pill_y, 4.0, std::max(4.0, view_h - 4.0 - pill_h));
-            } else if (pill_x < 4.0 || pill_x + pill_w > view_w - 4.0 ||
-                       pill_y < 4.0 || pill_y + pill_h > view_h - 4.0) {
+            if (chosen_rect.isEmpty()) {
                 continue;
             }
 
-            const QRectF candidate_rect(pill_x, pill_y, pill_w, pill_h);
-            const QRectF padded_rect = candidate_rect.adjusted(
-                -kLabelPaddingPx, -kLabelPaddingPx, kLabelPaddingPx, kLabelPaddingPx);
-            const bool overlaps = std::ranges::any_of(
-                placed_rects,
-                [&padded_rect](const QRectF& existing) { return padded_rect.intersects(existing); });
-            if (overlaps) {
-                continue;
-            }
-
-            placed_rects.push_back(candidate_rect);
-            draw_list.push_back(PlacedLabel{candidate_rect, elided, cand.is_priority});
+            placed_rects.push_back(chosen_rect);
+            draw_list.push_back(PlacedLabel{
+                chosen_rect.left() + kPadX,
+                chosen_rect.top() + kPadY + fm.ascent(),
+                elided,
+                cand.tier,
+            });
         }
 
         if (draw_list.empty()) {
             return;
         }
 
-        QPainter painter(&target);
-        painter.setRenderHint(QPainter::Antialiasing, true);
-        painter.setRenderHint(QPainter::TextAntialiasing, true);
-
-        QColor backdrop = theme.canvas_bg;
-        backdrop.setAlpha(205);
-
-        QColor hub_border = theme.border;
-        hub_border.setAlpha(115);
-
-        QColor priority_border = theme.accent;
-        priority_border.setAlpha(190);
+        QColor halo_bg = theme.canvas_bg;
+        halo_bg.setAlpha(235);
+        const QPen halo_pen(halo_bg, 3.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
 
         for (auto it = draw_list.rbegin(); it != draw_list.rend(); ++it) {
             const PlacedLabel& item = *it;
-            painter.setFont(item.is_priority ? priority_font : hub_font);
-            painter.setBrush(backdrop);
-            painter.setPen(QPen(item.is_priority ? priority_border : hub_border, 1.0));
-            painter.drawRoundedRect(item.rect, 4.0, 4.0);
-            painter.setPen(item.is_priority ? theme.text_primary : theme.text_secondary);
-            painter.drawText(item.rect, Qt::AlignCenter, item.text);
-        }
+            const QFont& active_font =
+                (item.tier == LabelTier::Priority)
+                    ? priority_font
+                    : ((item.tier == LabelTier::TopHub) ? hub_font : local_font);
+            const QColor& text_color =
+                (item.tier == LabelTier::Local) ? theme.text_secondary : theme.text_primary;
 
-        painter.end();
+            QPainterPath path;
+            path.addText(QPointF(item.text_x, item.baseline_y), active_font, item.text);
+            painter.setBrush(Qt::NoBrush);
+            painter.setPen(halo_pen);
+            painter.drawPath(path);
+            painter.fillPath(path, text_color);
+        }
     }
 
-    void drawLocalEgoEmptyPrompt(QWidget& target, float vw, float vh) const {
+    void drawLocalEgoEmptyPrompt(
+        QPainter& painter, const QPaintDevice& pd, float vw, float vh) const {
         const double view_w = static_cast<double>(vw);
         const double view_h = static_cast<double>(vh);
         if (view_w < 80.0 || view_h < 60.0) {
@@ -1858,16 +2374,11 @@ struct GraphViewport::Impl {
         const QString subtitle = QStringLiteral(
             "Select an article node on the map or search in the sidebar to view its local ego network.");
 
-        QFont title_font(label_font_family);
-        title_font.setPixelSize(14);
-        title_font.setWeight(QFont::DemiBold);
+        const QFont title_font = makeDipFont(label_font_family, 14.0, QFont::DemiBold, pd);
+        const QFont sub_font = makeDipFont(label_font_family, 12.0, QFont::Normal, pd);
 
-        QFont sub_font(label_font_family);
-        sub_font.setPixelSize(12);
-        sub_font.setWeight(QFont::Normal);
-
-        const QFontMetricsF title_fm(title_font);
-        const QFontMetricsF sub_fm(sub_font);
+        const QFontMetricsF title_fm(title_font, &pd);
+        const QFontMetricsF sub_fm(sub_font, &pd);
 
         constexpr double kPadX = 24.0;
         constexpr double kPadY = 18.0;
@@ -1887,10 +2398,6 @@ struct GraphViewport::Impl {
         const double card_x = 0.5 * (view_w - card_w);
         const double card_y = 0.5 * (view_h - card_h);
         const QRectF card_rect(card_x, card_y, card_w, card_h);
-
-        QPainter painter(&target);
-        painter.setRenderHint(QPainter::Antialiasing, true);
-        painter.setRenderHint(QPainter::TextAntialiasing, true);
 
         QColor bg = theme.panel_bg;
         bg.setAlpha(235);
@@ -1917,8 +2424,6 @@ struct GraphViewport::Impl {
         painter.setFont(sub_font);
         painter.setPen(theme.text_muted);
         painter.drawText(sub_rect, Qt::AlignHCenter | Qt::AlignTop | Qt::TextWordWrap, subtitle);
-
-        painter.end();
     }
 
     [[nodiscard]] GLuint compileShader(
@@ -2007,6 +2512,14 @@ struct GraphViewport::Impl {
         if (edge_program != 0u) {
             gl.glDeleteProgram(edge_program);
             edge_program = 0u;
+        }
+        if (active_node_vao != 0u) {
+            gl.glDeleteVertexArrays(1, &active_node_vao);
+            active_node_vao = 0u;
+        }
+        if (active_node_vbo != 0u) {
+            gl.glDeleteBuffers(1, &active_node_vbo);
+            active_node_vbo = 0u;
         }
         if (node_vao != 0u) {
             gl.glDeleteVertexArrays(1, &node_vao);
@@ -2108,6 +2621,13 @@ GraphViewport::GraphViewport(QWidget* parent)
     setFocusPolicy(Qt::StrongFocus);
     setMinimumSize(140, 140);
 
+    impl_->hover_settle_timer = new QTimer(this);
+    impl_->hover_settle_timer->setSingleShot(true);
+    impl_->hover_settle_timer->setInterval(kHoverSettleMs);
+    connect(impl_->hover_settle_timer, &QTimer::timeout, this, [this]() {
+        impl_->applyPendingHover(*this);
+    });
+
     impl_->anim_timer.setInterval(16);
     connect(&impl_->anim_timer, &QTimer::timeout, this, [this]() {
         constexpr float kLerpAlpha = 0.22f;
@@ -2116,6 +2636,7 @@ GraphViewport::GraphViewport(QWidget* parent)
         const float vh = static_cast<float>(std::max(height(), 1));
 
         if (impl_->camera_anim_active) {
+            const float prev_zoom = impl_->zoom;
             impl_->center_x += (impl_->target_center_x - impl_->center_x) * kLerpAlpha;
             impl_->center_y += (impl_->target_center_y - impl_->center_y) * kLerpAlpha;
 
@@ -2138,7 +2659,8 @@ GraphViewport::GraphViewport(QWidget* parent)
             }
 
             if (impl_->view_mode == ViewMode::GlobalMap &&
-                impl_->zoom >= kLocalEdgeZoomThreshold) {
+                (prev_zoom >= kLocalEdgeZoomThreshold ||
+                 impl_->zoom >= kLocalEdgeZoomThreshold)) {
                 impl_->edges_dirty = true;
             }
         }
@@ -2174,6 +2696,10 @@ void GraphViewport::setDataset(const storage::MappedGraphStore* store) {
     impl_->store = store;
     impl_->selected_id = core::kInvalidDocId;
     impl_->hovered_id = core::kInvalidDocId;
+    impl_->pending_hover_id = core::kInvalidDocId;
+    if (impl_->hover_settle_timer != nullptr) {
+        impl_->hover_settle_timer->stop();
+    }
     impl_->optimal_path.clear();
     impl_->player_trail.clear();
     impl_->subset_mask.clear();
@@ -2322,8 +2848,11 @@ void GraphViewport::setViewMode(ViewMode mode) {
         return;
     }
 
+    if (impl_->hover_settle_timer != nullptr) {
+        impl_->hover_settle_timer->stop();
+    }
+    impl_->pending_hover_id = core::kInvalidDocId;
     impl_->hovered_id = core::kInvalidDocId;
-    QToolTip::hideText();
 
     if (mode == ViewMode::LocalEgo) {
         impl_->bookmarked_global_center_x = impl_->center_x;
@@ -2453,11 +2982,7 @@ void GraphViewport::setInteractionLocked(bool locked) {
     }
     impl_->interaction_locked = locked;
     if (locked) {
-        if (impl_->hovered_id != core::kInvalidDocId) {
-            impl_->hovered_id = core::kInvalidDocId;
-            update();
-        }
-        QToolTip::hideText();
+        impl_->clearHoverState(*this);
     }
 }
 
@@ -2547,6 +3072,69 @@ void GraphViewport::setLabelFontFamily(const QString& family) {
     update();
 }
 
+void GraphViewport::setGlowEnabled(bool enabled) {
+    if (impl_->glow_enabled == enabled) {
+        return;
+    }
+    impl_->glow_enabled = enabled;
+    update();
+}
+
+void GraphViewport::setGlowIntensity(float intensity) {
+    const float clamped =
+        std::isfinite(intensity) ? std::clamp(intensity, 0.0f, 1.50f) : 0.70f;
+    if (impl_->glow_intensity == clamped) {
+        return;
+    }
+    impl_->glow_intensity = clamped;
+    update();
+}
+
+void GraphViewport::setNodeSizeScale(float scale) {
+    const float clamped =
+        std::isfinite(scale) ? std::clamp(scale, 0.60f, 1.80f) : 1.00f;
+    if (impl_->node_size_scale == clamped) {
+        return;
+    }
+    impl_->node_size_scale = clamped;
+    update();
+}
+
+void GraphViewport::setDegreeContrast(float contrast) {
+    const float clamped =
+        std::isfinite(contrast) ? std::clamp(contrast, 0.35f, 1.80f) : 1.00f;
+    if (impl_->degree_contrast == clamped) {
+        return;
+    }
+    impl_->degree_contrast = clamped;
+    update();
+}
+
+void GraphViewport::setShowDetachedOrphans(bool visible) {
+    if (impl_->show_detached_orphans == visible) {
+        return;
+    }
+    impl_->show_detached_orphans = visible;
+    impl_->rebuildVisibleMask();
+    impl_->edges_dirty = true;
+    update();
+}
+
+void GraphViewport::setNavigationMode(NavigationMode mode) {
+    if (impl_->navigation_mode == mode) {
+        return;
+    }
+    impl_->navigation_mode = mode;
+}
+
+void GraphViewport::setStatusOverlayText(const QString& text) {
+    if (impl_->status_overlay_text == text) {
+        return;
+    }
+    impl_->status_overlay_text = text;
+    update();
+}
+
 void GraphViewport::resetView() {
     if (impl_->view_mode == ViewMode::LocalEgo) {
         impl_->target_center_x = 0.0f;
@@ -2608,6 +3196,50 @@ bool GraphViewport::showLabels() const noexcept {
     return impl_->show_labels;
 }
 
+bool GraphViewport::glowEnabled() const noexcept {
+    return impl_->glow_enabled;
+}
+
+float GraphViewport::glowIntensity() const noexcept {
+    return impl_->glow_intensity;
+}
+
+float GraphViewport::nodeSizeScale() const noexcept {
+    return impl_->node_size_scale;
+}
+
+float GraphViewport::degreeContrast() const noexcept {
+    return impl_->degree_contrast;
+}
+
+bool GraphViewport::showDetachedOrphans() const noexcept {
+    return impl_->show_detached_orphans;
+}
+
+NavigationMode GraphViewport::navigationMode() const noexcept {
+    return impl_->navigation_mode;
+}
+
+bool GraphViewport::event(QEvent* event) {
+    if (event != nullptr && event->type() == QEvent::NativeGesture) {
+        auto* gesture = static_cast<QNativeGestureEvent*>(event);
+        if (gesture->gestureType() == Qt::ZoomNativeGesture) {
+            const double raw_val = gesture->value();
+            if (std::isfinite(raw_val)) {
+                const float factor =
+                    std::clamp(static_cast<float>(1.0 + raw_val), 0.50f, 2.00f);
+                const float vw = static_cast<float>(std::max(width(), 1));
+                const float vh = static_cast<float>(std::max(height(), 1));
+                impl_->applyCursorAnchoredZoom(gesture->position(), factor, false, vw, vh);
+                update();
+            }
+            gesture->accept();
+            return true;
+        }
+    }
+    return QOpenGLWidget::event(event);
+}
+
 void GraphViewport::initializeGL() {
     initializeOpenGLFunctions();
 
@@ -2627,6 +3259,10 @@ void GraphViewport::initializeGL() {
         impl_->u_node_selected_id = glGetUniformLocation(impl_->node_program, "u_selected_id");
         impl_->u_node_hovered_id = glGetUniformLocation(impl_->node_program, "u_hovered_id");
         impl_->u_node_has_selection = glGetUniformLocation(impl_->node_program, "u_has_selection");
+        impl_->u_node_size_scale = glGetUniformLocation(impl_->node_program, "u_node_size_scale");
+        impl_->u_node_degree_contrast =
+            glGetUniformLocation(impl_->node_program, "u_degree_contrast");
+        impl_->u_node_active_pass = glGetUniformLocation(impl_->node_program, "u_active_pass");
     }
 
     if (impl_->glow_program != 0u) {
@@ -2639,6 +3275,11 @@ void GraphViewport::initializeGL() {
         impl_->u_glow_selected_id = glGetUniformLocation(impl_->glow_program, "u_selected_id");
         impl_->u_glow_hovered_id = glGetUniformLocation(impl_->glow_program, "u_hovered_id");
         impl_->u_glow_has_selection = glGetUniformLocation(impl_->glow_program, "u_has_selection");
+        impl_->u_glow_intensity = glGetUniformLocation(impl_->glow_program, "u_glow_intensity");
+        impl_->u_glow_node_size_scale =
+            glGetUniformLocation(impl_->glow_program, "u_node_size_scale");
+        impl_->u_glow_degree_contrast =
+            glGetUniformLocation(impl_->glow_program, "u_degree_contrast");
     }
 
     if (impl_->backbone_program != 0u) {
@@ -2725,6 +3366,65 @@ void GraphViewport::initializeGL() {
     glBindBuffer(GL_ARRAY_BUFFER, impl_->hop_vbo);
     glEnableVertexAttribArray(4u);
     glVertexAttribIPointer(4u, 1, GL_UNSIGNED_BYTE, 1, nullptr);
+    glVertexAttribDivisor(4u, 1u);
+
+    // Configure 2-instance Pass 4 VAO for unclipped selection/hover rings.
+    glGenVertexArrays(1, &impl_->active_node_vao);
+    glGenBuffers(1, &impl_->active_node_vbo);
+
+    glBindVertexArray(impl_->active_node_vao);
+
+    glBindBuffer(GL_ARRAY_BUFFER, impl_->quad_vbo);
+    glEnableVertexAttribArray(0u);
+    glVertexAttribPointer(0u, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), nullptr);
+    glVertexAttribDivisor(0u, 0u);
+
+    glBindBuffer(GL_ARRAY_BUFFER, impl_->active_node_vbo);
+    glBufferData(
+        GL_ARRAY_BUFFER,
+        static_cast<GLsizeiptr>(2u * sizeof(ActiveNodeGpu)),
+        nullptr,
+        GL_DYNAMIC_DRAW);
+
+    glEnableVertexAttribArray(1u);
+    glVertexAttribPointer(
+        1u,
+        2,
+        GL_FLOAT,
+        GL_FALSE,
+        static_cast<GLsizei>(sizeof(ActiveNodeGpu)),
+        reinterpret_cast<const void*>(
+            offsetof(ActiveNodeGpu, node) + offsetof(NodeInstanceGpu, x)));
+    glVertexAttribDivisor(1u, 1u);
+
+    glEnableVertexAttribArray(2u);
+    glVertexAttribPointer(
+        2u,
+        1,
+        GL_FLOAT,
+        GL_FALSE,
+        static_cast<GLsizei>(sizeof(ActiveNodeGpu)),
+        reinterpret_cast<const void*>(
+            offsetof(ActiveNodeGpu, node) + offsetof(NodeInstanceGpu, degree_norm)));
+    glVertexAttribDivisor(2u, 1u);
+
+    glEnableVertexAttribArray(3u);
+    glVertexAttribIPointer(
+        3u,
+        1,
+        GL_UNSIGNED_INT,
+        static_cast<GLsizei>(sizeof(ActiveNodeGpu)),
+        reinterpret_cast<const void*>(
+            offsetof(ActiveNodeGpu, node) + offsetof(NodeInstanceGpu, packed_meta)));
+    glVertexAttribDivisor(3u, 1u);
+
+    glEnableVertexAttribArray(4u);
+    glVertexAttribIPointer(
+        4u,
+        1,
+        GL_UNSIGNED_INT,
+        static_cast<GLsizei>(sizeof(ActiveNodeGpu)),
+        reinterpret_cast<const void*>(offsetof(ActiveNodeGpu, hop_distance)));
     glVertexAttribDivisor(4u, 1u);
 
     // Configure instanced edge VAO.
@@ -2932,9 +3632,13 @@ void GraphViewport::paintGL() {
         }
 
         // Pass 2: Restrained Gaussian halo pass for prominent hubs and active nodes.
-        if (impl_->glow_program != 0u) {
+        if (impl_->glow_program != 0u && impl_->glow_enabled && impl_->glow_intensity > 0.001f) {
             const bool is_dark = impl_->theme_uniforms.params[0] > 0.5f;
-            glBlendFunc(GL_SRC_ALPHA, is_dark ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA);
+            if (is_dark) {
+                glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_COLOR);
+            } else {
+                glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            }
             glUseProgram(impl_->glow_program);
             glUniform2f(impl_->u_glow_camera_center, impl_->center_x, impl_->center_y);
             glUniform2f(impl_->u_glow_world_to_ndc, w_to_ndc_x, w_to_ndc_y);
@@ -2945,13 +3649,16 @@ void GraphViewport::paintGL() {
             glUniform1ui(impl_->u_glow_selected_id, static_cast<GLuint>(impl_->selected_id));
             glUniform1ui(impl_->u_glow_hovered_id, static_cast<GLuint>(impl_->hovered_id));
             glUniform1ui(impl_->u_glow_has_selection, has_sel);
+            glUniform1f(impl_->u_glow_intensity, impl_->glow_intensity);
+            glUniform1f(impl_->u_glow_node_size_scale, impl_->node_size_scale);
+            glUniform1f(impl_->u_glow_degree_contrast, impl_->degree_contrast);
 
             glBindVertexArray(impl_->node_vao);
             glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, impl_->node_gpu_count);
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         }
 
-        // Pass 3: Crisp SDF node cores in 1 instanced draw call.
+        // Pass 3: Crisp SDF node cores in 1 instanced draw call (excluding selected/hovered).
         if (impl_->node_program != 0u) {
             glUseProgram(impl_->node_program);
             glUniform2f(impl_->u_node_camera_center, impl_->center_x, impl_->center_y);
@@ -2963,9 +3670,55 @@ void GraphViewport::paintGL() {
             glUniform1ui(impl_->u_node_selected_id, static_cast<GLuint>(impl_->selected_id));
             glUniform1ui(impl_->u_node_hovered_id, static_cast<GLuint>(impl_->hovered_id));
             glUniform1ui(impl_->u_node_has_selection, has_sel);
+            glUniform1f(impl_->u_node_size_scale, impl_->node_size_scale);
+            glUniform1f(impl_->u_node_degree_contrast, impl_->degree_contrast);
+            glUniform1ui(impl_->u_node_active_pass, 0u);
 
             glBindVertexArray(impl_->node_vao);
             glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, impl_->node_gpu_count);
+
+            // Pass 4: Dedicated top pass for unclipped hover and selection double-rings.
+            if (impl_->active_node_vao != 0u && impl_->active_node_vbo != 0u &&
+                impl_->store != nullptr && impl_->store->isLoaded()) {
+                std::array<ActiveNodeGpu, 2> active_instances{};
+                std::size_t active_count = 0u;
+
+                const auto pushActive = [&](core::DocId doc_id, std::uint32_t role_bit) {
+                    if (active_count >= active_instances.size() ||
+                        !impl_->store->graph().validDoc(doc_id) ||
+                        !impl_->isNodeVisible(doc_id) ||
+                        doc_id >= impl_->nodes_staging.size()) {
+                        return;
+                    }
+                    ActiveNodeGpu inst{};
+                    inst.node = impl_->nodes_staging[doc_id];
+                    inst.node.packed_meta |= role_bit;
+                    inst.hop_distance = (doc_id < impl_->hop_distances.size())
+                                            ? static_cast<std::uint32_t>(impl_->hop_distances[doc_id])
+                                            : 255u;
+                    active_instances[active_count++] = inst;
+                };
+
+                if (impl_->hovered_id != impl_->selected_id) {
+                    pushActive(impl_->hovered_id, kActiveHoverBit);
+                }
+                if (has_valid_selection) {
+                    pushActive(impl_->selected_id, kActiveSelectedBit);
+                }
+
+                if (active_count > 0u) {
+                    glUniform1ui(impl_->u_node_active_pass, 1u);
+                    glBindBuffer(GL_ARRAY_BUFFER, impl_->active_node_vbo);
+                    glBufferSubData(
+                        GL_ARRAY_BUFFER,
+                        0,
+                        static_cast<GLsizeiptr>(active_count * sizeof(ActiveNodeGpu)),
+                        active_instances.data());
+                    glBindVertexArray(impl_->active_node_vao);
+                    glDrawArraysInstanced(
+                        GL_TRIANGLE_STRIP, 0, 4, static_cast<GLsizei>(active_count));
+                }
+            }
         }
     }
 
@@ -2977,20 +3730,49 @@ void GraphViewport::paintGL() {
     glDisable(GL_BLEND);
     glDisable(GL_DEPTH_TEST);
 
-    bool used_painter = false;
-    if (show_ego_empty_prompt) {
-        impl_->drawLocalEgoEmptyPrompt(*this, vw, vh);
-        used_painter = true;
-    } else if (impl_->show_labels && impl_->node_gpu_count > 0) {
-        impl_->drawHubLabels(*this, vw, vh);
-        used_painter = true;
-    }
+    const bool draw_status = !impl_->status_overlay_text.isEmpty();
+    const bool draw_labels =
+        !show_ego_empty_prompt && impl_->show_labels && impl_->node_gpu_count > 0;
+    const bool draw_hover =
+        !show_ego_empty_prompt && !impl_->interaction_locked &&
+        impl_->store != nullptr && impl_->store->isLoaded() &&
+        impl_->store->graph().validDoc(impl_->hovered_id) &&
+        impl_->isNodeVisible(impl_->hovered_id);
 
-    if (used_painter) {
+    if (show_ego_empty_prompt || draw_labels || draw_hover || draw_status) {
+        const QRectF status_rect =
+            draw_status ? impl_->computeStatusOverlayLayout(*this, vw, vh) : QRectF{};
+        const QRectF hover_rect =
+            draw_hover ? impl_->computeHoverCardRect(*this, vw, vh, status_rect) : QRectF{};
+
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setRenderHint(QPainter::TextAntialiasing, true);
+
+        if (show_ego_empty_prompt) {
+            impl_->drawLocalEgoEmptyPrompt(painter, *this, vw, vh);
+        } else {
+            if (draw_labels) {
+                impl_->drawHubLabels(painter, *this, vw, vh, status_rect, hover_rect);
+            }
+            if (!hover_rect.isEmpty()) {
+                impl_->drawHoverCard(painter, *this, vw, vh, status_rect);
+            }
+        }
+        if (draw_status) {
+            impl_->drawStatusOverlay(painter, *this, vw, vh);
+        }
+
+        painter.end();
+
+        glBindVertexArray(0u);
+        glUseProgram(0u);
         glDisable(GL_SCISSOR_TEST);
         glDisable(GL_STENCIL_TEST);
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         glBlendEquation(GL_FUNC_ADD);
+        glDisable(GL_BLEND);
+        glDisable(GL_DEPTH_TEST);
         glViewport(0, 0, fb_w, fb_h);
     }
 }
@@ -3005,6 +3787,8 @@ void GraphViewport::mousePressEvent(QMouseEvent* event) {
 }
 
 void GraphViewport::mouseMoveEvent(QMouseEvent* event) {
+    impl_->hover_cursor_pos = event->position();
+
     const float vw = static_cast<float>(std::max(width(), 1));
     const float vh = static_cast<float>(std::max(height(), 1));
     const float scale = std::max(impl_->zoom * impl_->computeBaseScale(vw, vh), 1e-5f);
@@ -3017,6 +3801,7 @@ void GraphViewport::mouseMoveEvent(QMouseEvent* event) {
         if (drag_dist >= kClickMaxDragPx) {
             impl_->camera_anim_active = false;
             impl_->updateAnimTimerState();
+            impl_->clearHoverState(*this);
             const float dx = static_cast<float>(event->position().x() - impl_->last_mouse_pos.x());
             const float dy = static_cast<float>(event->position().y() - impl_->last_mouse_pos.y());
 
@@ -3030,7 +3815,6 @@ void GraphViewport::mouseMoveEvent(QMouseEvent* event) {
                 impl_->zoom >= kLocalEdgeZoomThreshold) {
                 impl_->edges_dirty = true;
             }
-            QToolTip::hideText();
             update();
         }
         impl_->last_mouse_pos = event->position();
@@ -3038,22 +3822,8 @@ void GraphViewport::mouseMoveEvent(QMouseEvent* event) {
         return;
     }
 
-    if (impl_->interaction_locked) {
-        if (impl_->hovered_id != core::kInvalidDocId) {
-            impl_->hovered_id = core::kInvalidDocId;
-            update();
-        }
-        QToolTip::hideText();
-        QOpenGLWidget::mouseMoveEvent(event);
-        return;
-    }
-
-    if (impl_->store == nullptr || !impl_->store->isLoaded()) {
-        if (impl_->hovered_id != core::kInvalidDocId) {
-            impl_->hovered_id = core::kInvalidDocId;
-            QToolTip::hideText();
-            update();
-        }
+    if (impl_->interaction_locked || impl_->store == nullptr || !impl_->store->isLoaded()) {
+        impl_->clearHoverState(*this);
         QOpenGLWidget::mouseMoveEvent(event);
         return;
     }
@@ -3062,48 +3832,64 @@ void GraphViewport::mouseMoveEvent(QMouseEvent* event) {
         impl_->rebuildSpatialIndex();
     }
     if (impl_->spatial_index.isEmpty()) {
-        if (impl_->hovered_id != core::kInvalidDocId) {
-            impl_->hovered_id = core::kInvalidDocId;
-            QToolTip::hideText();
-            update();
-        }
+        impl_->clearHoverState(*this);
         QOpenGLWidget::mouseMoveEvent(event);
         return;
     }
 
+    // Hysteresis: keep current hovered node rock-steady during minor cursor jitter.
+    if (impl_->hovered_id != core::kInvalidDocId &&
+        impl_->store->graph().validDoc(impl_->hovered_id) &&
+        impl_->isNodeVisible(impl_->hovered_id) &&
+        impl_->hovered_id < impl_->active_coords.size()) {
+        const core::Vec2f& hpos = impl_->active_coords[impl_->hovered_id];
+        if (std::isfinite(hpos.x) && std::isfinite(hpos.y)) {
+            const double hx =
+                0.5 * static_cast<double>(vw) +
+                static_cast<double>(hpos.x - impl_->center_x) * static_cast<double>(scale);
+            const double hy =
+                0.5 * static_cast<double>(vh) -
+                static_cast<double>(hpos.y - impl_->center_y) * static_cast<double>(scale);
+            const double dist_px = std::hypot(
+                impl_->hover_cursor_pos.x() - hx,
+                impl_->hover_cursor_pos.y() - hy);
+            const double keep_radius = std::max(
+                static_cast<double>(kHoverHysteresisFactor * kPickRadiusPx),
+                static_cast<double>(impl_->computeNodeRadiusPx(impl_->hovered_id)) + 2.0);
+            if (dist_px <= keep_radius) {
+                impl_->pending_hover_id = impl_->hovered_id;
+                if (impl_->hover_settle_timer != nullptr) {
+                    impl_->hover_settle_timer->stop();
+                }
+                QOpenGLWidget::mouseMoveEvent(event);
+                return;
+            }
+        }
+    }
+
     const core::Vec2f world_pos = impl_->screenToWorld(
-        event->position(), impl_->center_x, impl_->center_y, impl_->zoom, vw, vh);
+        impl_->hover_cursor_pos, impl_->center_x, impl_->center_y, impl_->zoom, vw, vh);
     const float max_world_r = std::max(kPickRadiusPx / scale, 1e-5f);
     const auto picked =
         impl_->spatial_index.pickNearest(world_pos, max_world_r, impl_->visible_mask);
 
-    const core::DocId next_hover = picked.value_or(core::kInvalidDocId);
-    if (next_hover != impl_->hovered_id) {
-        impl_->hovered_id = next_hover;
-        if (next_hover != core::kInvalidDocId) {
-            emit nodeHovered(static_cast<std::uint32_t>(next_hover));
-        }
-        update();
-    }
-
-    if (next_hover != core::kInvalidDocId) {
-        const auto& graph = impl_->store->graph();
-        const std::string_view title = graph.title(next_hover);
-        const auto& meta = graph.meta(next_hover);
-        const std::string tip = std::format(
-            "{}\nIn: {} | Out: {}\nClass: {}\nCategory: {}\nCommunity: {}",
-            title,
-            meta.in_degree,
-            meta.out_degree,
-            core::structuralClassName(meta.structuralClassEnum()),
-            core::categoryName(meta.primary_category_id),
-            meta.community_id);
-        QToolTip::showText(
-            event->globalPosition().toPoint(),
-            QString::fromUtf8(tip.data(), static_cast<qsizetype>(tip.size())),
-            this);
+    if (!picked.has_value()) {
+        impl_->clearHoverState(*this);
     } else {
-        QToolTip::hideText();
+        const core::DocId picked_id = *picked;
+        if (picked_id == impl_->hovered_id) {
+            impl_->pending_hover_id = picked_id;
+            if (impl_->hover_settle_timer != nullptr) {
+                impl_->hover_settle_timer->stop();
+            }
+        } else if (picked_id != impl_->pending_hover_id ||
+                   impl_->hover_settle_timer == nullptr ||
+                   !impl_->hover_settle_timer->isActive()) {
+            impl_->pending_hover_id = picked_id;
+            if (impl_->hover_settle_timer != nullptr) {
+                impl_->hover_settle_timer->start();
+            }
+        }
     }
 
     QOpenGLWidget::mouseMoveEvent(event);
@@ -3154,40 +3940,86 @@ void GraphViewport::mouseReleaseEvent(QMouseEvent* event) {
 
 void GraphViewport::wheelEvent(QWheelEvent* event) {
     const QPoint angle_delta = event->angleDelta();
-    if (angle_delta.y() == 0) {
-        QOpenGLWidget::wheelEvent(event);
-        return;
-    }
+    const QPoint pixel_delta = event->pixelDelta();
+    const bool ctrl_held = (event->modifiers() & Qt::ControlModifier) != 0;
 
-    const float steps = static_cast<float>(angle_delta.y()) / 120.0f;
-    const float factor = std::pow(1.18f, steps);
+    bool do_zoom = false;
+    if (ctrl_held) {
+        do_zoom = true;
+    } else {
+        switch (impl_->navigation_mode) {
+            case NavigationMode::TrackpadPan:
+                do_zoom = false;
+                break;
+            case NavigationMode::MouseWheelZoom:
+                do_zoom = true;
+                break;
+            case NavigationMode::Auto: {
+                const bool trackpad_pan =
+                    !pixel_delta.isNull() ||
+                    event->phase() != Qt::NoScrollPhase ||
+                    event->source() == Qt::MouseEventSynthesizedBySystem ||
+                    angle_delta.x() != 0;
+                do_zoom = !trackpad_pan;
+                break;
+            }
+        }
+    }
 
     const float vw = static_cast<float>(std::max(width(), 1));
     const float vh = static_cast<float>(std::max(height(), 1));
-    const float base_scale = std::max(impl_->computeBaseScale(vw, vh), 1e-5f);
 
-    const QPointF cursor = event->position();
-    const core::Vec2f anchor = impl_->screenToWorld(
-        cursor, impl_->target_center_x, impl_->target_center_y, impl_->target_zoom, vw, vh);
+    if (do_zoom) {
+        float steps = 0.0f;
+        if (angle_delta.y() != 0) {
+            steps = static_cast<float>(angle_delta.y()) / 120.0f;
+        } else if (pixel_delta.y() != 0) {
+            steps = static_cast<float>(pixel_delta.y()) / 40.0f;
+        }
+        if (std::abs(steps) <= 1e-6f) {
+            QOpenGLWidget::wheelEvent(event);
+            return;
+        }
+        const float factor = std::clamp(std::pow(1.18f, steps), 0.50f, 2.00f);
+        const bool smooth = pixel_delta.isNull();
+        impl_->applyCursorAnchoredZoom(event->position(), factor, smooth, vw, vh);
+        if (!smooth) {
+            update();
+        }
+        event->accept();
+        return;
+    }
 
-    const float next_zoom = std::clamp(impl_->target_zoom * factor, kMinZoom, kMaxZoom);
-    const float next_scale = next_zoom * base_scale;
+    const float pan_dx = !pixel_delta.isNull()
+                             ? static_cast<float>(pixel_delta.x())
+                             : static_cast<float>(angle_delta.x()) * 0.45f;
+    const float pan_dy = !pixel_delta.isNull()
+                             ? static_cast<float>(pixel_delta.y())
+                             : static_cast<float>(angle_delta.y()) * 0.45f;
+    if (std::abs(pan_dx) <= 1e-6f && std::abs(pan_dy) <= 1e-6f) {
+        event->accept();
+        return;
+    }
 
-    impl_->target_zoom = next_zoom;
-    impl_->target_center_x = anchor.x - (static_cast<float>(cursor.x()) - 0.5f * vw) / next_scale;
-    impl_->target_center_y = anchor.y + (static_cast<float>(cursor.y()) - 0.5f * vh) / next_scale;
-
-    impl_->camera_anim_active = true;
+    const float scale = std::max(impl_->zoom * impl_->computeBaseScale(vw, vh), 1e-5f);
+    impl_->camera_anim_active = false;
     impl_->updateAnimTimerState();
+    impl_->center_x -= pan_dx / scale;
+    impl_->center_y += pan_dy / scale;
+    impl_->target_center_x = impl_->center_x;
+    impl_->target_center_y = impl_->center_y;
+    impl_->target_zoom = impl_->zoom;
+
+    if (impl_->view_mode == ViewMode::GlobalMap &&
+        impl_->zoom >= kLocalEdgeZoomThreshold) {
+        impl_->edges_dirty = true;
+    }
+    update();
     event->accept();
 }
 
 void GraphViewport::leaveEvent(QEvent* event) {
-    if (impl_->hovered_id != core::kInvalidDocId) {
-        impl_->hovered_id = core::kInvalidDocId;
-        update();
-    }
-    QToolTip::hideText();
+    impl_->clearHoverState(*this);
     QOpenGLWidget::leaveEvent(event);
 }
 

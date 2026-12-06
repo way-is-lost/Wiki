@@ -34,6 +34,12 @@ enum class ViewMode : std::uint8_t {
     LocalEgo = 1,
 };
 
+enum class NavigationMode : std::uint8_t {
+    Auto = 0,
+    TrackpadPan = 1,
+    MouseWheelZoom = 2,
+};
+
 class GraphViewport : public QOpenGLWidget, protected QOpenGLFunctions_3_3_Core {
     Q_OBJECT
 
@@ -57,6 +63,13 @@ public:
     void setHopDistances(std::span<const std::uint8_t> distances);
     void setShowLabels(bool enabled);
     void setLabelFontFamily(const QString& family);
+    void setGlowEnabled(bool enabled);
+    void setGlowIntensity(float intensity);
+    void setNodeSizeScale(float scale);
+    void setDegreeContrast(float contrast);
+    void setShowDetachedOrphans(bool visible);
+    void setNavigationMode(NavigationMode mode);
+    void setStatusOverlayText(const QString& text);
     void resetView();
 
     [[nodiscard]] ColorMode colorMode() const noexcept;
@@ -68,12 +81,19 @@ public:
     [[nodiscard]] bool interactionLocked() const noexcept;
     [[nodiscard]] core::DocId selectedNode() const noexcept;
     [[nodiscard]] bool showLabels() const noexcept;
+    [[nodiscard]] bool glowEnabled() const noexcept;
+    [[nodiscard]] float glowIntensity() const noexcept;
+    [[nodiscard]] float nodeSizeScale() const noexcept;
+    [[nodiscard]] float degreeContrast() const noexcept;
+    [[nodiscard]] bool showDetachedOrphans() const noexcept;
+    [[nodiscard]] NavigationMode navigationMode() const noexcept;
 
 signals:
     void nodeSelected(std::uint32_t doc_id);
     void nodeHovered(std::uint32_t doc_id);
 
 protected:
+    bool event(QEvent* event) override;
     void initializeGL() override;
     void resizeGL(int w, int h) override;
     void paintGL() override;

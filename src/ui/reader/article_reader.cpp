@@ -1,33 +1,48 @@
 #include "ui/reader/article_reader.hpp"
 
 #include "core/csr_graph.hpp"
+#include "ui/format_utils.hpp"
 #include "ui/theme/icon_loader.hpp"
 
 #include <nlohmann/json.hpp>
 
 #include <QAbstractItemView>
 #include <QAbstractListModel>
+#include <QAction>
+#include <QApplication>
+#include <QButtonGroup>
 #include <QEvent>
 #include <QFont>
+#include <QFontMetrics>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QLabel>
+#include <QLayout>
+#include <QLayoutItem>
 #include <QListView>
 #include <QListWidget>
 #include <QListWidgetItem>
+#include <QMenu>
 #include <QModelIndex>
+#include <QPainter>
+#include <QPushButton>
+#include <QRect>
+#include <QRegularExpression>
 #include <QScrollBar>
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QSize>
-#include <QSplitter>
+#include <QSizePolicy>
+#include <QStackedWidget>
 #include <QStringList>
+#include <QStyle>
+#include <QStyleOptionViewItem>
+#include <QStyledItemDelegate>
 #include <QTabWidget>
 #include <QTextBrowser>
 #include <QToolButton>
-#include <QTreeWidget>
-#include <QTreeWidgetItem>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <QVariant>
@@ -37,9 +52,9 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <format>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -55,9 +70,7 @@ constexpr int kMinZoomPercent = 70;
 constexpr int kMaxZoomPercent = 180;
 constexpr int kZoomStepPercent = 10;
 constexpr int kToolbarIconPx = 15;
-constexpr int kDefaultInspectorHeight = 190;
-constexpr int kMinInspectorHeight = 110;
-constexpr int kDefaultTocWidth = 175;
+constexpr int kSecondaryTextRole = Qt::UserRole + 1;
 
 [[nodiscard]] QString toQString(std::string_view sv) {
     return QString::fromUtf8(sv.data(), static_cast<qsizetype>(sv.size()));
@@ -126,24 +139,12 @@ constexpr int kDefaultTocWidth = 175;
     return (octets[0] << 24u) | (octets[1] << 16u) | (octets[2] << 8u) | octets[3];
 }
 
-[[nodiscard]] QString formatStructuralClassDisplay(core::StructuralClass cls) {
-    switch (cls) {
-        case core::StructuralClass::Normal:
-            return QStringLiteral("Normal");
-        case core::StructuralClass::Orphan:
-            return QStringLiteral("Orphan");
-        case core::StructuralClass::DeadEnd:
-            return QStringLiteral("Dead End");
-        case core::StructuralClass::DeadEndOrphan:
-            return QStringLiteral("Dead-End Orphan");
-        case core::StructuralClass::OrphanGroup:
-            return QStringLiteral("Orphan Group");
-        case core::StructuralClass::DisguisedDeadEnd:
-            return QStringLiteral("Disguised Dead End");
-        case core::StructuralClass::DisguisedDeadEndOrphan:
-            return QStringLiteral("Disguised Dead-End Orphan");
+[[nodiscard]] std::string readJsonString(const nlohmann::json& obj, const char* key) {
+    const auto it = obj.find(key);
+    if (it != obj.end() && it->is_string()) {
+        return it->get<std::string>();
     }
-    return QStringLiteral("Unknown");
+    return {};
 }
 
 [[nodiscard]] int readJsonInt(const nlohmann::json& obj, const char* key, int fallback) noexcept {
@@ -152,14 +153,6 @@ constexpr int kDefaultTocWidth = 175;
         return it->get<int>();
     }
     return fallback;
-}
-
-[[nodiscard]] std::string readJsonString(const nlohmann::json& obj, const char* key) {
-    const auto it = obj.find(key);
-    if (it != obj.end() && it->is_string()) {
-        return it->get<std::string>();
-    }
-    return {};
 }
 
 [[nodiscard]] QString wrapReaderHtml(
@@ -173,6 +166,607 @@ constexpr int kDefaultTocWidth = 175;
            css + QStringLiteral("</style></head><body>") + body_html +
            QStringLiteral("</body></html>");
 }
+
+// ---------------------------------------------------------------------------
+// Infobox Sanitization & Lead-First Collapsible Disclosure
+// ---------------------------------------------------------------------------
+
+[[nodiscard]] QString decodeCommonEntities(QString text) {
+    static const QRegularExpression re_unterm_quot(
+        QStringLiteral("&quot(?![A-Za-z0-9#;])"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression re_unterm_amp(
+        QStringLiteral("&amp(?![A-Za-z0-9#;])"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression re_unterm_lt(
+        QStringLiteral("&lt(?![A-Za-z0-9#;])"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression re_unterm_gt(
+        QStringLiteral("&gt(?![A-Za-z0-9#;])"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression re_unterm_nbsp(
+        QStringLiteral("&nbsp(?![A-Za-z0-9#;])"), QRegularExpression::CaseInsensitiveOption);
+
+    text.replace(re_unterm_quot, QStringLiteral("\""));
+    text.replace(re_unterm_amp, QStringLiteral("&"));
+    text.replace(re_unterm_lt, QStringLiteral("<"));
+    text.replace(re_unterm_gt, QStringLiteral(">"));
+    text.replace(re_unterm_nbsp, QStringLiteral(" "));
+
+    text.replace(QStringLiteral("&quot;"), QStringLiteral("\""), Qt::CaseInsensitive);
+    text.replace(QStringLiteral("&apos;"), QStringLiteral("'"), Qt::CaseInsensitive);
+    text.replace(QStringLiteral("&#39;"), QStringLiteral("'"), Qt::CaseInsensitive);
+    text.replace(QStringLiteral("&#x27;"), QStringLiteral("'"), Qt::CaseInsensitive);
+    text.replace(QStringLiteral("&nbsp;"), QStringLiteral(" "), Qt::CaseInsensitive);
+    text.replace(QStringLiteral("&lt;"), QStringLiteral("<"), Qt::CaseInsensitive);
+    text.replace(QStringLiteral("&gt;"), QStringLiteral(">"), Qt::CaseInsensitive);
+    text.replace(QStringLiteral("&amp;"), QStringLiteral("&"), Qt::CaseInsensitive);
+    return text;
+}
+
+[[nodiscard]] QString stripHtmlTagsToPlainText(QString html) {
+    static const QRegularExpression re_tag(QStringLiteral("<[^>]*>"));
+    static const QRegularExpression re_ws(QStringLiteral("\\s+"));
+    html.replace(QStringLiteral("<br/>"), QStringLiteral(" "), Qt::CaseInsensitive);
+    html.replace(QStringLiteral("<br />"), QStringLiteral(" "), Qt::CaseInsensitive);
+    html.replace(QStringLiteral("<br>"), QStringLiteral(" "), Qt::CaseInsensitive);
+    html.remove(re_tag);
+    html = decodeCommonEntities(std::move(html));
+    html.replace(re_ws, QStringLiteral(" "));
+    return html.trimmed();
+}
+
+[[nodiscard]] QString stripFragmentsOutsideTags(const QString& html) {
+    static const QRegularExpression re_frag(
+        QStringLiteral("(?<=[^\\s&])#[A-Za-z][A-Za-z0-9_.:-]*"));
+    QString out;
+    out.reserve(html.size());
+
+    qsizetype pos = 0;
+    while (pos < html.size()) {
+        const qsizetype lt = html.indexOf(QLatin1Char('<'), pos);
+        if (lt < 0) {
+            QString segment = html.mid(pos);
+            segment.remove(re_frag);
+            out.append(segment);
+            break;
+        }
+        if (lt > pos) {
+            QString segment = html.mid(pos, lt - pos);
+            segment.remove(re_frag);
+            out.append(segment);
+        }
+        const qsizetype gt = html.indexOf(QLatin1Char('>'), lt);
+        if (gt < 0) {
+            out.append(html.mid(lt));
+            break;
+        }
+        out.append(html.mid(lt, gt - lt + 1));
+        pos = gt + 1;
+    }
+    return out;
+}
+
+[[nodiscard]] QString cleanInfoboxCellHtml(QString cell_html) {
+    static const QRegularExpression re_escaped_block_tags(
+        QStringLiteral("&lt;/?(?:div|span|font|center)\\b[^<>]*?(?:&gt;?|(?=$|\\s|&lt;))"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression re_raw_div(
+        QStringLiteral("</?div\\b[^>]*>"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression re_raw_span(
+        QStringLiteral("</?span\\b[^>]*>"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression re_unterm_quot(
+        QStringLiteral("&quot(?![A-Za-z0-9#;])"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression re_unterm_amp(
+        QStringLiteral("&amp(?![A-Za-z0-9#;])"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression re_unterm_nbsp(
+        QStringLiteral("&nbsp(?![A-Za-z0-9#;])"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression re_unterm_gt_edge(
+        QStringLiteral("(?:^|\\s)&gt(?![A-Za-z0-9#;])|\\s*&gt(?![A-Za-z0-9#;])$"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression re_unterm_lt_edge(
+        QStringLiteral("(?:^|\\s)&lt(?![A-Za-z0-9#;])|\\s*&lt(?![A-Za-z0-9#;])$"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression re_multi_br(
+        QStringLiteral("(?:<br\\s*/?>\\s*){2,}"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression re_edge_br(
+        QStringLiteral("^(?:<br\\s*/?>|\\s|,)+|(?:<br\\s*/?>|\\s|,)+$"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression re_multi_space(QStringLiteral("[ \\t\\r\\n]+"));
+
+    cell_html.remove(re_escaped_block_tags);
+    cell_html.replace(re_raw_div, QStringLiteral(" "));
+    cell_html.remove(re_raw_span);
+
+    cell_html.replace(re_unterm_quot, QStringLiteral("&quot;"));
+    cell_html.replace(re_unterm_amp, QStringLiteral("&amp;"));
+    cell_html.replace(re_unterm_nbsp, QStringLiteral(" "));
+    cell_html.remove(re_unterm_gt_edge);
+    cell_html.remove(re_unterm_lt_edge);
+
+    cell_html = stripFragmentsOutsideTags(cell_html);
+    cell_html.replace(re_multi_space, QStringLiteral(" "));
+    cell_html.replace(re_multi_br, QStringLiteral("<br/>"));
+    cell_html.remove(re_edge_br);
+    return cell_html.trimmed();
+}
+
+[[nodiscard]] bool isNoiseInfoboxKey(const QString& key_plain) {
+    QString norm = key_plain.toLower();
+    norm.replace(QLatin1Char('_'), QLatin1Char(' '));
+    static const QRegularExpression re_ws(QStringLiteral("\\s+"));
+    norm.replace(re_ws, QStringLiteral(" "));
+    norm = norm.trimmed();
+    if (norm.isEmpty()) {
+        return true;
+    }
+
+    static const std::array<QString, 27> kExactNoiseKeys = {{
+        QStringLiteral("ex image"),
+        QStringLiteral("ex image cap"),
+        QStringLiteral("image"),
+        QStringLiteral("image cap"),
+        QStringLiteral("image caption"),
+        QStringLiteral("image size"),
+        QStringLiteral("imagesize"),
+        QStringLiteral("flag"),
+        QStringLiteral("flag alt"),
+        QStringLiteral("flag border"),
+        QStringLiteral("flag caption"),
+        QStringLiteral("flag size"),
+        QStringLiteral("map"),
+        QStringLiteral("map alt"),
+        QStringLiteral("map caption"),
+        QStringLiteral("map size"),
+        QStringLiteral("pushpin map"),
+        QStringLiteral("pushpin map caption"),
+        QStringLiteral("pushpin label position"),
+        QStringLiteral("symbol type article"),
+        QStringLiteral("city type"),
+        QStringLiteral("logo"),
+        QStringLiteral("logo caption"),
+        QStringLiteral("alt"),
+        QStringLiteral("caption"),
+        QStringLiteral("embed"),
+        QStringLiteral("module"),
+    }};
+
+    for (const QString& k : kExactNoiseKeys) {
+        if (norm == k) {
+            return true;
+        }
+    }
+
+    return norm.startsWith(QStringLiteral("ex image")) ||
+           norm.startsWith(QStringLiteral("image ")) ||
+           norm.startsWith(QStringLiteral("map ")) ||
+           norm.startsWith(QStringLiteral("pushpin ")) ||
+           norm.startsWith(QStringLiteral("flag ")) ||
+           norm.endsWith(QStringLiteral(" style")) ||
+           norm.endsWith(QStringLiteral(" image")) ||
+           norm.endsWith(QStringLiteral(" image cap")) ||
+           norm.endsWith(QStringLiteral(" image caption")) ||
+           norm.endsWith(QStringLiteral(" image size"));
+}
+
+[[nodiscard]] bool isNoiseInfoboxValue(const QString& val_plain) {
+    if (val_plain.isEmpty()) {
+        return true;
+    }
+    const QString lower = val_plain.trimmed().toLower();
+    if (lower.startsWith(QStringLiteral("file:")) ||
+        lower.startsWith(QStringLiteral("image:"))) {
+        return true;
+    }
+    static const std::array<QString, 11> kMediaExts = {{
+        QStringLiteral(".jpg"),
+        QStringLiteral(".jpeg"),
+        QStringLiteral(".png"),
+        QStringLiteral(".svg"),
+        QStringLiteral(".gif"),
+        QStringLiteral(".webp"),
+        QStringLiteral(".tif"),
+        QStringLiteral(".tiff"),
+        QStringLiteral(".ogg"),
+        QStringLiteral(".ogv"),
+        QStringLiteral(".webm"),
+    }};
+    for (const QString& ext : kMediaExts) {
+        if (lower.endsWith(ext)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+[[nodiscard]] QString humanizeInfoboxKey(const QString& key_plain) {
+    QString norm = key_plain.trimmed();
+    norm.replace(QLatin1Char('_'), QLatin1Char(' '));
+    static const QRegularExpression re_ws(QStringLiteral("\\s+"));
+    norm.replace(re_ws, QStringLiteral(" "));
+    norm = norm.trimmed();
+    if (norm.isEmpty()) {
+        return {};
+    }
+
+    static const QRegularExpression re_trailing_digits(QStringLiteral("([A-Za-z])\\d{1,2}$"));
+    norm.replace(re_trailing_digits, QStringLiteral("\\1"));
+    norm = norm.trimmed();
+
+    const QString lower = norm.toLower();
+    struct KeyAlias {
+        const char* raw;
+        const char* label;
+    };
+    static constexpr std::array<KeyAlias, 22> kAliases = {{
+        {"seat wl", "County seat"},
+        {"largest city wl", "Largest city"},
+        {"pop", "Population"},
+        {"census yr", "Census year"},
+        {"area total sq mi", "Total area (sq mi)"},
+        {"area total km2", "Total area (sq km)"},
+        {"area land sq mi", "Land area (sq mi)"},
+        {"area land km2", "Land area (sq km)"},
+        {"area water sq mi", "Water area (sq mi)"},
+        {"area water km2", "Water area (sq km)"},
+        {"density sq mi", "Density (per sq mi)"},
+        {"population density sq mi", "Density (per sq mi)"},
+        {"density km2", "Density (per sq km)"},
+        {"population density km2", "Density (per sq km)"},
+        {"gdp nominal", "GDP (nominal)"},
+        {"gdp ppp", "GDP (PPP)"},
+        {"iso code", "ISO code"},
+        {"utc offset", "UTC offset"},
+        {"utc offset dst", "UTC offset (DST)"},
+        {"cctld", "Internet TLD"},
+        {"timezone", "Time zone"},
+        {"elevation ft", "Elevation (ft)"},
+    }};
+
+    for (const KeyAlias& alias : kAliases) {
+        if (lower == QLatin1String(alias.raw)) {
+            return QString::fromLatin1(alias.label);
+        }
+    }
+
+    if (lower.endsWith(QStringLiteral(" wl")) && norm.size() > 3) {
+        norm.chop(3);
+        norm = norm.trimmed();
+    }
+    if (!norm.isEmpty()) {
+        norm[0] = norm[0].toUpper();
+    }
+    return norm;
+}
+
+[[nodiscard]] std::optional<std::pair<qsizetype, qsizetype>> findFirstInfoboxSpan(
+    const QString& html) {
+    static const QRegularExpression re_infobox_open(
+        QStringLiteral("<table\\b[^>]*\\bclass\\s*=\\s*\"[^\"]*\\binfobox\\b[^\"]*\"[^>]*>"),
+        QRegularExpression::CaseInsensitiveOption);
+
+    const QRegularExpressionMatch match = re_infobox_open.match(html);
+    if (!match.hasMatch()) {
+        return std::nullopt;
+    }
+
+    const qsizetype start = match.capturedStart();
+    qsizetype cursor = match.capturedEnd();
+    int depth = 1;
+
+    static const QRegularExpression re_table_tag(
+        QStringLiteral("<(/?)table\\b[^>]*>"), QRegularExpression::CaseInsensitiveOption);
+
+    while (depth > 0 && cursor < html.size()) {
+        const QRegularExpressionMatch tag_match = re_table_tag.match(html, cursor);
+        if (!tag_match.hasMatch()) {
+            return std::nullopt;
+        }
+        if (tag_match.captured(1).isEmpty()) {
+            ++depth;
+        } else {
+            --depth;
+        }
+        cursor = tag_match.capturedEnd();
+    }
+
+    if (depth != 0) {
+        return std::nullopt;
+    }
+    return std::pair<qsizetype, qsizetype>{start, cursor};
+}
+
+[[nodiscard]] QString sanitizeInfoboxRows(
+    const QString& infobox_html, int& out_data_row_count) {
+    out_data_row_count = 0;
+
+    static const QRegularExpression re_tr(
+        QStringLiteral("<tr\\b([^>]*)>(.*?)</tr>"),
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+    static const QRegularExpression re_th(
+        QStringLiteral("<th\\b([^>]*)>(.*?)</th>"),
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+    static const QRegularExpression re_td(
+        QStringLiteral("<td\\b([^>]*)>(.*?)</td>"),
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+
+    QString cleaned_rows;
+    auto it = re_tr.globalMatch(infobox_html);
+    while (it.hasNext()) {
+        const QRegularExpressionMatch tr_m = it.next();
+        const QString tr_attrs = tr_m.captured(1);
+        const QString tr_body = tr_m.captured(2);
+
+        const QRegularExpressionMatch th_m = re_th.match(tr_body);
+        const QRegularExpressionMatch td_m = re_td.match(tr_body);
+        const bool has_th = th_m.hasMatch();
+        const bool has_td = td_m.hasMatch();
+
+        if (tr_attrs.contains(QStringLiteral("infobox-header"), Qt::CaseInsensitive) ||
+            (has_th && !has_td)) {
+            if (!has_th) {
+                continue;
+            }
+            const QString hdr_html = cleanInfoboxCellHtml(th_m.captured(2));
+            if (stripHtmlTagsToPlainText(hdr_html).isEmpty()) {
+                continue;
+            }
+            cleaned_rows.append(
+                QStringLiteral("<tr class=\"infobox-header\"><th colspan=\"2\">%1</th></tr>")
+                    .arg(hdr_html));
+            continue;
+        }
+
+        if (has_th && has_td) {
+            const QString key_plain = stripHtmlTagsToPlainText(th_m.captured(2));
+            if (isNoiseInfoboxKey(key_plain)) {
+                continue;
+            }
+            const QString val_html = cleanInfoboxCellHtml(td_m.captured(2));
+            const QString val_plain = stripHtmlTagsToPlainText(val_html);
+            if (isNoiseInfoboxValue(val_plain)) {
+                continue;
+            }
+            const QString nice_key = humanizeInfoboxKey(key_plain);
+            if (nice_key.isEmpty()) {
+                continue;
+            }
+            cleaned_rows.append(
+                QStringLiteral("<tr><th>%1</th><td>%2</td></tr>")
+                    .arg(nice_key.toHtmlEscaped(), val_html));
+            ++out_data_row_count;
+            continue;
+        }
+
+        if (has_td) {
+            const QString val_html = cleanInfoboxCellHtml(td_m.captured(2));
+            const QString val_plain = stripHtmlTagsToPlainText(val_html);
+            if (isNoiseInfoboxValue(val_plain)) {
+                continue;
+            }
+            cleaned_rows.append(
+                QStringLiteral("<tr><td colspan=\"2\">%1</td></tr>").arg(val_html));
+            ++out_data_row_count;
+        }
+    }
+
+    return cleaned_rows;
+}
+
+[[nodiscard]] QString prepareArticleHtmlForReader(
+    const QString& raw_html, bool infobox_expanded) {
+    const auto span = findFirstInfoboxSpan(raw_html);
+    if (!span.has_value()) {
+        return raw_html;
+    }
+
+    const QString infobox_raw = raw_html.mid(span->first, span->second - span->first);
+    int data_row_count = 0;
+    const QString cleaned_rows = sanitizeInfoboxRows(infobox_raw, data_row_count);
+    const QString remaining_html = raw_html.left(span->first) + raw_html.mid(span->second);
+
+    if (data_row_count <= 0) {
+        return remaining_html;
+    }
+
+    const QString toggle_text =
+        infobox_expanded
+            ? QStringLiteral("Hide article facts")
+            : QStringLiteral("Show article facts (%1)").arg(data_row_count);
+
+    QString disclosure_block = QStringLiteral(
+        "<div class=\"infobox-toggle-wrap\">"
+        "<a class=\"infobox-toggle\" href=\"action://toggle-infobox\">%1</a>"
+        "</div>")
+                                   .arg(toggle_text.toHtmlEscaped());
+    if (infobox_expanded) {
+        disclosure_block.append(
+            QStringLiteral("<table class=\"infobox\">%1</table>").arg(cleaned_rows));
+    }
+
+    const qsizetype first_heading = [&remaining_html]() {
+        static const QRegularExpression re_sub_heading(
+            QStringLiteral("<h[2-6]\\b"), QRegularExpression::CaseInsensitiveOption);
+        const QRegularExpressionMatch m = re_sub_heading.match(remaining_html);
+        return m.hasMatch() ? m.capturedStart() : qsizetype{-1};
+    }();
+
+    const qsizetype first_p_close =
+        remaining_html.indexOf(QStringLiteral("</p>"), 0, Qt::CaseInsensitive);
+    if (first_p_close >= 0 && (first_heading < 0 || first_p_close < first_heading)) {
+        const qsizetype insert_pos = first_p_close + 4;
+        return remaining_html.left(insert_pos) + disclosure_block +
+               remaining_html.mid(insert_pos);
+    }
+
+    if (first_heading >= 0) {
+        return remaining_html.left(first_heading) + disclosure_block +
+               remaining_html.mid(first_heading);
+    }
+
+    const qsizetype first_h1_close =
+        remaining_html.indexOf(QStringLiteral("</h1>"), 0, Qt::CaseInsensitive);
+    if (first_h1_close >= 0) {
+        const qsizetype insert_pos = first_h1_close + 5;
+        return remaining_html.left(insert_pos) + disclosure_block +
+               remaining_html.mid(insert_pos);
+    }
+
+    return disclosure_block + remaining_html;
+}
+
+// ---------------------------------------------------------------------------
+// Toolbar Layout & Widgets
+// ---------------------------------------------------------------------------
+
+// Responsive wrapping toolbar layout that places left groups and right zoom
+// controls on one row when wide enough, or wraps cleanly when narrowed.
+class ReaderToolbarLayout final : public QLayout {
+public:
+    explicit ReaderToolbarLayout(QWidget* parent = nullptr) : QLayout(parent) {
+        setContentsMargins(0, 0, 0, 0);
+        setSpacing(6);
+    }
+
+    ~ReaderToolbarLayout() override = default;
+
+    void addItem(QLayoutItem* item) override {
+        if (item != nullptr) {
+            items_.emplace_back(item);
+        }
+    }
+
+    [[nodiscard]] Qt::Orientations expandingDirections() const override {
+        return {};
+    }
+
+    [[nodiscard]] bool hasHeightForWidth() const override {
+        return true;
+    }
+
+    [[nodiscard]] int heightForWidth(int width) const override {
+        return doLayout(QRect(0, 0, width, 0), true);
+    }
+
+    [[nodiscard]] int count() const override {
+        return static_cast<int>(items_.size());
+    }
+
+    [[nodiscard]] QLayoutItem* itemAt(int index) const override {
+        if (index < 0 || static_cast<std::size_t>(index) >= items_.size()) {
+            return nullptr;
+        }
+        return items_[static_cast<std::size_t>(index)].get();
+    }
+
+    [[nodiscard]] QSize minimumSize() const override {
+        QSize min_sz(0, 0);
+        for (const auto& item : items_) {
+            min_sz = min_sz.expandedTo(item->minimumSize());
+        }
+        const QMargins m = contentsMargins();
+        min_sz += QSize(m.left() + m.right(), m.top() + m.bottom());
+        return min_sz;
+    }
+
+    void setGeometry(const QRect& rect) override {
+        QLayout::setGeometry(rect);
+        (void)doLayout(rect, false);
+    }
+
+    [[nodiscard]] QSize sizeHint() const override {
+        const QMargins m = contentsMargins();
+        const int gap = std::max(0, spacing());
+        int total_w = m.left() + m.right();
+        int max_h = 0;
+        for (std::size_t i = 0u; i < items_.size(); ++i) {
+            const QSize hint = items_[i]->sizeHint();
+            if (i > 0u) {
+                total_w += gap;
+            }
+            total_w += hint.width();
+            max_h = std::max(max_h, hint.height());
+        }
+        return QSize(total_w, max_h + m.top() + m.bottom());
+    }
+
+    [[nodiscard]] QLayoutItem* takeAt(int index) override {
+        if (index < 0 || static_cast<std::size_t>(index) >= items_.size()) {
+            return nullptr;
+        }
+        const auto pos = items_.begin() + static_cast<std::ptrdiff_t>(index);
+        QLayoutItem* raw = pos->release();
+        items_.erase(pos);
+        return raw;
+    }
+
+private:
+    int doLayout(const QRect& rect, bool test_only) const {
+        const QMargins m = contentsMargins();
+        const QRect eff = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom());
+        const int gap = std::max(0, spacing());
+        const int avail_w = std::max(1, eff.width());
+
+        struct RowItem {
+            QLayoutItem* item = nullptr;
+            QSize hint;
+        };
+
+        std::vector<std::vector<RowItem>> rows;
+        int current_w = 0;
+        for (const auto& up : items_) {
+            QLayoutItem* item = up.get();
+            const QSize hint = item->sizeHint();
+            const int needed =
+                rows.empty() || rows.back().empty() ? hint.width() : (current_w + gap + hint.width());
+            if (rows.empty() || (!rows.back().empty() && needed > avail_w)) {
+                rows.emplace_back();
+                current_w = hint.width();
+            } else {
+                current_w = needed;
+            }
+            rows.back().push_back(RowItem{item, hint});
+        }
+
+        int y = eff.y();
+        for (std::size_t r = 0u; r < rows.size(); ++r) {
+            const auto& row = rows[r];
+            int row_h = 0;
+            for (const auto& entry : row) {
+                row_h = std::max(row_h, entry.hint.height());
+            }
+
+            if (!test_only && !row.empty()) {
+                // If the last item in the first row is the zoom group (and there is only 1 row),
+                // push it flush-right so zoom stays anchored on the trailing edge.
+                if (rows.size() == 1u && row.size() >= 2u) {
+                    int x = eff.x();
+                    for (std::size_t c = 0u; c + 1u < row.size(); ++c) {
+                        const int w = std::min(row[c].hint.width(), avail_w);
+                        const int iy = y + (row_h - row[c].hint.height()) / 2;
+                        row[c].item->setGeometry(QRect(x, iy, w, row[c].hint.height()));
+                        x += w + gap;
+                    }
+                    const auto& last = row.back();
+                    const int last_w = std::min(last.hint.width(), avail_w);
+                    const int last_x = std::max(x, eff.right() - last_w + 1);
+                    const int last_y = y + (row_h - last.hint.height()) / 2;
+                    last.item->setGeometry(QRect(last_x, last_y, last_w, last.hint.height()));
+                } else {
+                    int x = eff.x();
+                    for (const auto& entry : row) {
+                        const int w = std::min(entry.hint.width(), avail_w);
+                        const int iy = y + (row_h - entry.hint.height()) / 2;
+                        entry.item->setGeometry(QRect(x, iy, w, entry.hint.height()));
+                        x += w + gap;
+                    }
+                }
+            }
+            y += row_h + gap;
+        }
+
+        const int content_h = rows.empty() ? 0 : (y - gap - eff.y());
+        return content_h + m.top() + m.bottom();
+    }
+
+    std::vector<std::unique_ptr<QLayoutItem>> items_;
+};
 
 [[nodiscard]] QToolButton* makeIconToolButton(
     QWidget* parent, const QString& tooltip, bool checkable = false, bool checked = false) {
@@ -246,27 +840,36 @@ public:
             return static_cast<quint32>(neighbor_id);
         }
 
-        if (role == Qt::DisplayRole || role == Qt::ToolTipRole) {
-            const std::string_view neighbor_title = graph_->title(neighbor_id);
+        if (role == Qt::DisplayRole || role == kSecondaryTextRole || role == Qt::ToolTipRole) {
+            const QString neighbor_title = toQString(graph_->title(neighbor_id));
             const auto& neighbor_meta = graph_->meta(neighbor_id);
             const core::EdgeDirection edge_dir = graph_->classifyEdge(origin_id_, neighbor_id);
             const bool is_mutual = (edge_dir == core::EdgeDirection::Mutual);
 
             if (role == Qt::DisplayRole) {
-                const char* dir_tag =
-                    is_mutual ? "Mutual"
-                              : (direction_ == NeighborDirection::Outgoing ? "Out" : "In");
-                return toQString(std::format(
-                    "{}  [{} | In: {}]", neighbor_title, dir_tag, neighbor_meta.in_degree));
+                return neighbor_title;
             }
-            return toQString(std::format(
-                "{} | {} | In: {} | Out: {} | {}",
-                neighbor_title,
-                is_mutual ? "Mutual"
-                          : (direction_ == NeighborDirection::Outgoing ? "Outgoing" : "Incoming"),
-                neighbor_meta.in_degree,
-                neighbor_meta.out_degree,
-                core::structuralClassName(neighbor_meta.structuralClassEnum())));
+            if (role == kSecondaryTextRole) {
+                const QString compact_in = formatCompactCount(neighbor_meta.in_degree);
+                if (is_mutual) {
+                    return QStringLiteral("Mutual, %1 in").arg(compact_in);
+                }
+                return (direction_ == NeighborDirection::Outgoing)
+                           ? QStringLiteral("Out, %1").arg(compact_in)
+                           : QStringLiteral("In, %1").arg(compact_in);
+            }
+
+            const QString rel_text =
+                is_mutual ? QStringLiteral("Mutual link")
+                          : (direction_ == NeighborDirection::Outgoing
+                                 ? QStringLiteral("Outgoing link")
+                                 : QStringLiteral("Incoming link"));
+            return QStringLiteral("%1 - %2 - %3 incoming, %4 outgoing - %5")
+                .arg(neighbor_title,
+                     rel_text,
+                     formatWithCommas(neighbor_meta.in_degree),
+                     formatWithCommas(neighbor_meta.out_degree),
+                     humanStructuralClassSingular(neighbor_meta.structuralClassEnum()));
         }
 
         return {};
@@ -288,6 +891,79 @@ private:
     const core::CsrGraph* graph_ = nullptr;
     core::DocId origin_id_ = core::kInvalidDocId;
     std::span<const core::DocId> neighbors_{};
+};
+
+// Delegate painting clean editorial Connections rows: left-elided title and
+// right-aligned relationship + compact incoming count.
+class ConnectionRowDelegate final : public QStyledItemDelegate {
+public:
+    explicit ConnectionRowDelegate(QObject* parent = nullptr) : QStyledItemDelegate(parent) {}
+
+    void setColors(const QColor& primary, const QColor& secondary) noexcept {
+        primary_color_ = primary;
+        secondary_color_ = secondary;
+    }
+
+    void paint(QPainter* painter,
+               const QStyleOptionViewItem& option,
+               const QModelIndex& index) const override {
+        QStyleOptionViewItem opt = option;
+        initStyleOption(&opt, index);
+
+        const QString title = opt.text;
+        const QString secondary = index.data(kSecondaryTextRole).toString();
+        opt.text.clear();
+
+        const QStyle* style = (opt.widget != nullptr) ? opt.widget->style() : QApplication::style();
+        style->drawControl(QStyle::CE_ItemViewItem, &opt, painter, opt.widget);
+
+        const QRect text_rect = opt.rect.adjusted(10, 4, -10, -4);
+        if (!text_rect.isValid()) {
+            return;
+        }
+
+        painter->save();
+        int sec_w = 0;
+        if (!secondary.isEmpty()) {
+            QFont sec_font = opt.font;
+            if (sec_font.pointSizeF() > 1.0) {
+                sec_font.setPointSizeF(std::max(8.0, sec_font.pointSizeF() - 1.0));
+            }
+            const QFontMetrics sec_fm(sec_font);
+            sec_w = std::min(text_rect.width() / 2, sec_fm.horizontalAdvance(secondary) + 4);
+            const QRect sec_rect(
+                text_rect.right() - sec_w + 1, text_rect.top(), sec_w, text_rect.height());
+            const QColor sec_col = secondary_color_.isValid()
+                                       ? secondary_color_
+                                       : opt.palette.color(QPalette::PlaceholderText);
+            painter->setFont(sec_font);
+            painter->setPen(sec_col);
+            painter->drawText(sec_rect, Qt::AlignRight | Qt::AlignVCenter, secondary);
+        }
+
+        const int title_max_w =
+            (sec_w > 0) ? std::max(16, text_rect.width() - sec_w - 10) : text_rect.width();
+        const QRect title_rect(text_rect.left(), text_rect.top(), title_max_w, text_rect.height());
+        const QFontMetrics title_fm(opt.font);
+        const QString elided_title = title_fm.elidedText(title, Qt::ElideRight, title_rect.width());
+        const QColor pri_col = primary_color_.isValid()
+                                   ? primary_color_
+                                   : opt.palette.color(QPalette::Text);
+        painter->setFont(opt.font);
+        painter->setPen(pri_col);
+        painter->drawText(title_rect, Qt::AlignLeft | Qt::AlignVCenter, elided_title);
+        painter->restore();
+    }
+
+    [[nodiscard]] QSize sizeHint(const QStyleOptionViewItem& option,
+                                 const QModelIndex&) const override {
+        const QFontMetrics fm(option.font);
+        return QSize(option.rect.width(), std::max(30, fm.height() + 12));
+    }
+
+private:
+    QColor primary_color_;
+    QColor secondary_color_;
 };
 
 class ReaderWheelZoomFilter final : public QObject {
@@ -350,199 +1026,195 @@ struct ArticleReader::Impl {
 
     core::DocId current_doc_id = core::kInvalidDocId;
     QString current_raw_body_html;
+    bool infobox_expanded = false;
     std::vector<core::DocId> nav_history;
     std::optional<std::size_t> history_idx;
     int zoom_percent = 100;
     bool race_mode_locked = false;
-    int saved_inspector_height = kDefaultInspectorHeight;
 
     // Toolbar controls (Qt parented)
     QToolButton* back_btn = nullptr;
     QToolButton* forward_btn = nullptr;
     QToolButton* focus_graph_btn = nullptr;
-    QToolButton* toc_toggle_btn = nullptr;
-    QToolButton* inspector_toggle_btn = nullptr;
+    QPushButton* article_view_btn = nullptr;
+    QPushButton* connections_view_btn = nullptr;
+    QToolButton* outline_btn = nullptr;
+    QMenu* outline_menu = nullptr;
     QToolButton* zoom_out_btn = nullptr;
     QToolButton* zoom_reset_btn = nullptr;
     QToolButton* zoom_in_btn = nullptr;
 
-    // Header labels (Qt parented)
+    // Editorial header labels (Qt parented)
     QLabel* title_label = nullptr;
-    QWidget* meta_widget = nullptr;
-    QLabel* category_badge = nullptr;
-    QLabel* class_badge = nullptr;
     QLabel* meta_label = nullptr;
 
-    // Reader splitters & content widgets (Qt parented)
-    QSplitter* vertical_splitter = nullptr;
-    QSplitter* horizontal_splitter = nullptr;
-    QTreeWidget* toc_tree = nullptr;
+    // Peer content stack (Qt parented)
+    QStackedWidget* content_stack = nullptr;
     QTextBrowser* reader_browser = nullptr;
 
-    // Bidirectional Link Inspector (Qt parented)
-    QTabWidget* inspector_tabs = nullptr;
+    // Connections peer page (Qt parented)
+    QTabWidget* connections_tabs = nullptr;
     QListView* outgoing_view = nullptr;
     QListView* incoming_view = nullptr;
     QListWidget* categories_list = nullptr;
     NeighborListModel* outgoing_model = nullptr;
     NeighborListModel* incoming_model = nullptr;
+    ConnectionRowDelegate* outgoing_delegate = nullptr;
+    ConnectionRowDelegate* incoming_delegate = nullptr;
 
     void buildUi() {
         auto* root = new QVBoxLayout(owner);
-        root->setContentsMargins(8, 6, 8, 8);
-        root->setSpacing(6);
+        root->setContentsMargins(10, 8, 10, 10);
+        root->setSpacing(8);
 
-        auto* toolbar = new QHBoxLayout();
-        toolbar->setContentsMargins(0, 0, 0, 0);
-        toolbar->setSpacing(4);
+        auto* toolbar_layout = new ReaderToolbarLayout();
 
-        back_btn = makeIconToolButton(owner, QStringLiteral("Back"));
-        forward_btn = makeIconToolButton(owner, QStringLiteral("Forward"));
-        focus_graph_btn = makeIconToolButton(owner, QStringLiteral("Focus article on graph"));
-        toc_toggle_btn = makeIconToolButton(
-            owner, QStringLiteral("Toggle Table of Contents"), true, true);
-        inspector_toggle_btn = makeIconToolButton(
-            owner, QStringLiteral("Toggle Bidirectional Link Inspector"), true, false);
+        auto* nav_group = new QWidget(owner);
+        auto* nav_layout = new QHBoxLayout(nav_group);
+        nav_layout->setContentsMargins(0, 0, 0, 0);
+        nav_layout->setSpacing(2);
+        back_btn = makeIconToolButton(nav_group, QStringLiteral("Back"));
+        forward_btn = makeIconToolButton(nav_group, QStringLiteral("Forward"));
+        focus_graph_btn = makeIconToolButton(nav_group, QStringLiteral("Focus article on graph"));
+        nav_layout->addWidget(back_btn);
+        nav_layout->addWidget(forward_btn);
+        nav_layout->addWidget(focus_graph_btn);
+        toolbar_layout->addWidget(nav_group);
 
-        zoom_out_btn = makeIconToolButton(owner, QStringLiteral("Zoom out (Ctrl+-)"));
+        auto* view_switch_frame = new QFrame(owner);
+        view_switch_frame->setProperty("segmented", true);
+        auto* switch_layout = new QHBoxLayout(view_switch_frame);
+        switch_layout->setContentsMargins(0, 0, 0, 0);
+        switch_layout->setSpacing(2);
 
-        zoom_reset_btn = new QToolButton(owner);
+        auto* view_group = new QButtonGroup(view_switch_frame);
+        view_group->setExclusive(true);
+
+        article_view_btn = new QPushButton(QStringLiteral("Article"), view_switch_frame);
+        article_view_btn->setProperty("segment", true);
+        article_view_btn->setCheckable(true);
+        article_view_btn->setChecked(true);
+
+        connections_view_btn = new QPushButton(QStringLiteral("Connections"), view_switch_frame);
+        connections_view_btn->setProperty("segment", true);
+        connections_view_btn->setCheckable(true);
+
+        view_group->addButton(article_view_btn);
+        view_group->addButton(connections_view_btn);
+        switch_layout->addWidget(article_view_btn);
+        switch_layout->addWidget(connections_view_btn);
+        toolbar_layout->addWidget(view_switch_frame);
+
+        outline_btn = new QToolButton(owner);
+        outline_btn->setText(QStringLiteral("Outline"));
+        outline_btn->setToolTip(QStringLiteral("Jump to article section"));
+        outline_btn->setPopupMode(QToolButton::InstantPopup);
+        outline_btn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        outline_btn->setIconSize(QSize(14, 14));
+        outline_btn->setEnabled(false);
+        outline_menu = new QMenu(outline_btn);
+        outline_btn->setMenu(outline_menu);
+        toolbar_layout->addWidget(outline_btn);
+
+        auto* zoom_group = new QWidget(owner);
+        auto* zoom_layout = new QHBoxLayout(zoom_group);
+        zoom_layout->setContentsMargins(0, 0, 0, 0);
+        zoom_layout->setSpacing(2);
+        zoom_out_btn = makeIconToolButton(zoom_group, QStringLiteral("Zoom out (Ctrl+-)"));
+
+        zoom_reset_btn = new QToolButton(zoom_group);
         zoom_reset_btn->setToolTip(QStringLiteral("Reset zoom (Ctrl+0)"));
         zoom_reset_btn->setAutoRaise(true);
         zoom_reset_btn->setProperty("mono", true);
         zoom_reset_btn->setFont(QFont(fonts.mono_family, 9));
         zoom_reset_btn->setText(QStringLiteral("100%"));
 
-        zoom_in_btn = makeIconToolButton(owner, QStringLiteral("Zoom in (Ctrl++)"));
+        zoom_in_btn = makeIconToolButton(zoom_group, QStringLiteral("Zoom in (Ctrl++)"));
+        zoom_layout->addWidget(zoom_out_btn);
+        zoom_layout->addWidget(zoom_reset_btn);
+        zoom_layout->addWidget(zoom_in_btn);
+        toolbar_layout->addWidget(zoom_group);
 
-        toolbar->addWidget(back_btn);
-        toolbar->addWidget(forward_btn);
-        toolbar->addWidget(focus_graph_btn);
-        toolbar->addWidget(toc_toggle_btn);
-        toolbar->addWidget(inspector_toggle_btn);
-        toolbar->addStretch(1);
-        toolbar->addWidget(zoom_out_btn);
-        toolbar->addWidget(zoom_reset_btn);
-        toolbar->addWidget(zoom_in_btn);
-        root->addLayout(toolbar);
+        root->addLayout(toolbar_layout);
 
         auto* header_layout = new QVBoxLayout();
         header_layout->setContentsMargins(2, 2, 2, 2);
-        header_layout->setSpacing(5);
+        header_layout->setSpacing(4);
 
         title_label = new QLabel(owner);
         title_label->setWordWrap(true);
         title_label->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        QFont title_font(fonts.sans_family, 14);
+        QFont title_font(fonts.sans_family);
+        title_font.setPixelSize(19);
         title_font.setWeight(QFont::DemiBold);
         title_label->setFont(title_font);
-        title_label->setStyleSheet(QStringLiteral("font-size: 18px; font-weight: 600;"));
         header_layout->addWidget(title_label);
 
-        meta_widget = new QWidget(owner);
-        auto* meta_layout = new QVBoxLayout(meta_widget);
-        meta_layout->setContentsMargins(0, 0, 0, 0);
-        meta_layout->setSpacing(4);
-
-        auto* badge_row = new QHBoxLayout();
-        badge_row->setContentsMargins(0, 0, 0, 0);
-        badge_row->setSpacing(6);
-
-        QFont badge_font(fonts.sans_family, 9);
-        badge_font.setWeight(QFont::Medium);
-
-        category_badge = new QLabel(meta_widget);
-        category_badge->setProperty("badge", true);
-        category_badge->setFont(badge_font);
-
-        class_badge = new QLabel(meta_widget);
-        class_badge->setProperty("badge", true);
-        class_badge->setFont(badge_font);
-
-        badge_row->addWidget(category_badge);
-        badge_row->addWidget(class_badge);
-        badge_row->addStretch(1);
-        meta_layout->addLayout(badge_row);
-
-        meta_label = new QLabel(meta_widget);
+        meta_label = new QLabel(owner);
         meta_label->setWordWrap(true);
         meta_label->setProperty("secondary", true);
-        meta_label->setProperty("mono", true);
-        meta_label->setFont(QFont(fonts.mono_family, 9));
-        meta_layout->addWidget(meta_label);
+        meta_label->setFont(QFont(fonts.sans_family, 9));
+        meta_label->setVisible(false);
+        header_layout->addWidget(meta_label);
 
-        meta_widget->setVisible(false);
-        header_layout->addWidget(meta_widget);
         root->addLayout(header_layout);
 
-        vertical_splitter = new QSplitter(Qt::Vertical, owner);
-        vertical_splitter->setChildrenCollapsible(false);
+        content_stack = new QStackedWidget(owner);
 
-        horizontal_splitter = new QSplitter(Qt::Horizontal, vertical_splitter);
-        horizontal_splitter->setChildrenCollapsible(false);
-
-        toc_tree = new QTreeWidget(horizontal_splitter);
-        toc_tree->setHeaderHidden(true);
-        toc_tree->setRootIsDecorated(true);
-        toc_tree->setIndentation(14);
-        toc_tree->setMinimumWidth(130);
-        toc_tree->setMaximumWidth(300);
-        toc_tree->setVisible(false);
-
-        reader_browser = new QTextBrowser(horizontal_splitter);
+        // Page 0: Full-width Article Prose
+        reader_browser = new QTextBrowser(content_stack);
         reader_browser->setOpenLinks(false);
         reader_browser->setOpenExternalLinks(false);
         reader_browser->viewport()->installEventFilter(new ReaderWheelZoomFilter(
             [this](int step_pct) { owner->setZoomPercent(zoom_percent + step_pct); },
             reader_browser));
+        content_stack->addWidget(reader_browser);
 
-        horizontal_splitter->addWidget(toc_tree);
-        horizontal_splitter->addWidget(reader_browser);
-        horizontal_splitter->setStretchFactor(0, 0);
-        horizontal_splitter->setStretchFactor(1, 1);
-        horizontal_splitter->setSizes({kDefaultTocWidth, 460});
+        // Page 1: Connections Peer View
+        connections_tabs = new QTabWidget(content_stack);
 
-        inspector_tabs = new QTabWidget(vertical_splitter);
-        inspector_tabs->setMinimumHeight(kMinInspectorHeight);
-        inspector_tabs->setVisible(false);
+        outgoing_model = new NeighborListModel(NeighborDirection::Outgoing, connections_tabs);
+        incoming_model = new NeighborListModel(NeighborDirection::Incoming, connections_tabs);
 
-        outgoing_model = new NeighborListModel(NeighborDirection::Outgoing, inspector_tabs);
-        incoming_model = new NeighborListModel(NeighborDirection::Incoming, inspector_tabs);
-
-        outgoing_view = new QListView(inspector_tabs);
+        outgoing_view = new QListView(connections_tabs);
         outgoing_view->setModel(outgoing_model);
         outgoing_view->setUniformItemSizes(true);
         outgoing_view->setAlternatingRowColors(true);
+        outgoing_view->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         outgoing_view->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        outgoing_delegate = new ConnectionRowDelegate(outgoing_view);
+        outgoing_view->setItemDelegate(outgoing_delegate);
         outgoing_view->installEventFilter(new EnterKeyActivateFilter(
             [this]() { emitNeighborFromIndex(outgoing_model, outgoing_view->currentIndex()); },
             outgoing_view));
 
-        incoming_view = new QListView(inspector_tabs);
+        incoming_view = new QListView(connections_tabs);
         incoming_view->setModel(incoming_model);
         incoming_view->setUniformItemSizes(true);
         incoming_view->setAlternatingRowColors(true);
+        incoming_view->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         incoming_view->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        incoming_delegate = new ConnectionRowDelegate(incoming_view);
+        incoming_view->setItemDelegate(incoming_delegate);
         incoming_view->installEventFilter(new EnterKeyActivateFilter(
             [this]() { emitNeighborFromIndex(incoming_model, incoming_view->currentIndex()); },
             incoming_view));
 
-        categories_list = new QListWidget(inspector_tabs);
+        categories_list = new QListWidget(connections_tabs);
         categories_list->setUniformItemSizes(true);
         categories_list->setAlternatingRowColors(true);
+        categories_list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         categories_list->installEventFilter(new EnterKeyActivateFilter(
             [this]() { emitCategoryFromItem(categories_list->currentItem()); },
             categories_list));
 
-        inspector_tabs->addTab(outgoing_view, QStringLiteral("Outgoing (0)"));
-        inspector_tabs->addTab(incoming_view, QStringLiteral("Referenced By (0)"));
-        inspector_tabs->addTab(categories_list, QStringLiteral("Categories (0)"));
+        connections_tabs->addTab(outgoing_view, QStringLiteral("Outgoing (0)"));
+        connections_tabs->addTab(incoming_view, QStringLiteral("Referenced By (0)"));
+        connections_tabs->addTab(categories_list, QStringLiteral("Categories (0)"));
+        content_stack->addWidget(connections_tabs);
 
-        vertical_splitter->addWidget(horizontal_splitter);
-        vertical_splitter->addWidget(inspector_tabs);
-        vertical_splitter->setStretchFactor(0, 1);
-        vertical_splitter->setStretchFactor(1, 0);
-        root->addWidget(vertical_splitter, 1);
+        content_stack->setCurrentIndex(0);
+        root->addWidget(content_stack, 1);
 
         connectSignals();
         installZoomShortcuts();
@@ -559,12 +1231,16 @@ struct ArticleReader::Impl {
             }
         });
 
-        QObject::connect(toc_toggle_btn, &QToolButton::toggled, owner, [this](bool) {
-            updateTocVisibility();
+        QObject::connect(article_view_btn, &QPushButton::toggled, owner, [this](bool checked) {
+            if (checked && content_stack != nullptr) {
+                content_stack->setCurrentIndex(0);
+            }
         });
 
-        QObject::connect(inspector_toggle_btn, &QToolButton::toggled, owner, [this](bool checked) {
-            setInspectorVisible(checked && !race_mode_locked);
+        QObject::connect(connections_view_btn, &QPushButton::toggled, owner, [this](bool checked) {
+            if (checked && !race_mode_locked && content_stack != nullptr) {
+                content_stack->setCurrentIndex(1);
+            }
         });
 
         QObject::connect(zoom_out_btn, &QToolButton::clicked, owner, [this]() {
@@ -584,18 +1260,6 @@ struct ArticleReader::Impl {
             [this](const QUrl& url) { handleAnchorClicked(url); });
 
         QObject::connect(
-            toc_tree,
-            &QTreeWidget::itemClicked,
-            owner,
-            [this](QTreeWidgetItem* item, int) { scrollToTocItem(item); });
-
-        QObject::connect(
-            toc_tree,
-            &QTreeWidget::itemActivated,
-            owner,
-            [this](QTreeWidgetItem* item, int) { scrollToTocItem(item); });
-
-        QObject::connect(
             outgoing_view,
             &QListView::clicked,
             owner,
@@ -612,19 +1276,6 @@ struct ArticleReader::Impl {
             &QListWidget::itemClicked,
             owner,
             [this](QListWidgetItem* item) { emitCategoryFromItem(item); });
-
-        QObject::connect(
-            vertical_splitter,
-            &QSplitter::splitterMoved,
-            owner,
-            [this](int, int) {
-                if (inspector_tabs != nullptr && inspector_tabs->isVisible()) {
-                    const QList<int> sizes = vertical_splitter->sizes();
-                    if (sizes.size() == 2 && sizes[1] >= kMinInspectorHeight) {
-                        saved_inspector_height = sizes[1];
-                    }
-                }
-            });
     }
 
     void installZoomShortcuts() {
@@ -662,13 +1313,26 @@ struct ArticleReader::Impl {
 
     void refreshIcons() {
         const QColor fg = palette.text_primary;
+        const QColor sec = palette.text_secondary;
         back_btn->setIcon(theme::IconLoader::tintedIcon("arrow-left", fg, kToolbarIconPx));
         forward_btn->setIcon(theme::IconLoader::tintedIcon("arrow-right", fg, kToolbarIconPx));
         focus_graph_btn->setIcon(theme::IconLoader::tintedIcon("crosshair", fg, kToolbarIconPx));
-        toc_toggle_btn->setIcon(theme::IconLoader::tintedIcon("list-tree", fg, kToolbarIconPx));
-        inspector_toggle_btn->setIcon(theme::IconLoader::tintedIcon("link-2", fg, kToolbarIconPx));
+        outline_btn->setIcon(theme::IconLoader::tintedIcon("list-tree", fg, 14));
         zoom_out_btn->setIcon(theme::IconLoader::tintedIcon("zoom-out", fg, kToolbarIconPx));
         zoom_in_btn->setIcon(theme::IconLoader::tintedIcon("zoom-in", fg, kToolbarIconPx));
+
+        if (outgoing_delegate != nullptr) {
+            outgoing_delegate->setColors(fg, sec);
+        }
+        if (incoming_delegate != nullptr) {
+            incoming_delegate->setColors(fg, sec);
+        }
+        if (outgoing_view != nullptr && outgoing_view->viewport() != nullptr) {
+            outgoing_view->viewport()->update();
+        }
+        if (incoming_view != nullptr && incoming_view->viewport() != nullptr) {
+            incoming_view->viewport()->update();
+        }
     }
 
     void updateZoomControls() {
@@ -677,16 +1341,18 @@ struct ArticleReader::Impl {
         zoom_in_btn->setEnabled(zoom_percent < kMaxZoomPercent);
     }
 
-    void reapplyHtmlPreservingScroll() {
+    void renderCurrentDocument(bool preserve_scroll) {
         if (reader_browser == nullptr) {
             return;
         }
         QScrollBar* vbar = reader_browser->verticalScrollBar();
-        const int scroll_val = (vbar != nullptr) ? vbar->value() : 0;
+        const int scroll_val = (preserve_scroll && vbar != nullptr) ? vbar->value() : 0;
+        const QString prepared_body =
+            prepareArticleHtmlForReader(current_raw_body_html, infobox_expanded);
         reader_browser->setHtml(
-            wrapReaderHtml(palette, fonts, current_raw_body_html, zoom_percent));
+            wrapReaderHtml(palette, fonts, prepared_body, zoom_percent));
         if (vbar != nullptr) {
-            vbar->setValue(scroll_val);
+            vbar->setValue(preserve_scroll ? scroll_val : 0);
         }
     }
 
@@ -696,62 +1362,6 @@ struct ArticleReader::Impl {
         back_btn->setEnabled(owner->canGoBack());
         forward_btn->setEnabled(owner->canGoForward());
         focus_graph_btn->setEnabled(!race_mode_locked && has_valid_doc);
-    }
-
-    void updateTocVisibility() {
-        const bool should_show =
-            toc_toggle_btn->isChecked() && toc_tree->topLevelItemCount() > 0;
-        toc_tree->setVisible(should_show);
-        if (should_show) {
-            const QList<int> sizes = horizontal_splitter->sizes();
-            if (sizes.size() == 2 && sizes[0] <= 0) {
-                const int total = sizes[0] + sizes[1];
-                if (total <= 0) {
-                    horizontal_splitter->setSizes({kDefaultTocWidth, 460});
-                } else {
-                    const int toc_w = std::min(kDefaultTocWidth, std::max(130, total / 3));
-                    horizontal_splitter->setSizes({toc_w, std::max(160, total - toc_w)});
-                }
-            }
-        }
-    }
-
-    void setInspectorVisible(bool visible) {
-        if (!visible) {
-            if (inspector_tabs->isVisible()) {
-                const QList<int> sizes = vertical_splitter->sizes();
-                if (sizes.size() == 2 && sizes[1] >= kMinInspectorHeight) {
-                    saved_inspector_height = sizes[1];
-                }
-            }
-            inspector_tabs->setVisible(false);
-            return;
-        }
-
-        inspector_tabs->setVisible(true);
-        const QList<int> sizes = vertical_splitter->sizes();
-        if (sizes.size() == 2 && sizes[1] <= 0) {
-            const int total_h = sizes[0] + sizes[1];
-            if (total_h <= 0) {
-                vertical_splitter->setSizes({400, saved_inspector_height});
-            } else {
-                const int target_h = std::clamp(
-                    saved_inspector_height,
-                    kMinInspectorHeight,
-                    std::max(kMinInspectorHeight, total_h / 2));
-                vertical_splitter->setSizes({std::max(120, total_h - target_h), target_h});
-            }
-        }
-    }
-
-    void scrollToTocItem(QTreeWidgetItem* item) {
-        if (item == nullptr || reader_browser == nullptr) {
-            return;
-        }
-        const QString anchor_id = item->data(0, Qt::UserRole).toString();
-        if (!anchor_id.isEmpty()) {
-            reader_browser->scrollToAnchor(anchor_id);
-        }
     }
 
     void emitNeighborFromIndex(const NeighborListModel* model, const QModelIndex& idx) {
@@ -775,6 +1385,14 @@ struct ArticleReader::Impl {
     }
 
     void handleAnchorClicked(const QUrl& url) {
+        if (url.scheme().compare(QStringLiteral("action"), Qt::CaseInsensitive) == 0 &&
+            (url.host().compare(QStringLiteral("toggle-infobox"), Qt::CaseInsensitive) == 0 ||
+             url.path().contains(QStringLiteral("toggle-infobox"), Qt::CaseInsensitive))) {
+            infobox_expanded = !infobox_expanded;
+            renderCurrentDocument(true);
+            return;
+        }
+
         if (url.scheme().compare(QStringLiteral("doc"), Qt::CaseInsensitive) == 0) {
             if (const std::optional<std::uint32_t> parsed_id = parseDocIdFromUrl(url);
                 parsed_id.has_value() && store != nullptr && store->isLoaded()) {
@@ -798,24 +1416,21 @@ struct ArticleReader::Impl {
             QStringLiteral("External or unresolved link: %1").arg(url.toString()), 3000);
     }
 
-    void populateToc(const std::string& toc_json) {
-        toc_tree->clear();
+    void populateOutlineMenu(const std::string& toc_json) {
+        if (outline_menu == nullptr || outline_btn == nullptr) {
+            return;
+        }
+        outline_menu->clear();
         if (toc_json.empty()) {
-            updateTocVisibility();
+            outline_btn->setEnabled(false);
             return;
         }
 
         const nlohmann::json parsed = nlohmann::json::parse(toc_json, nullptr, false);
         if (parsed.is_discarded() || !parsed.is_array()) {
-            updateTocVisibility();
+            outline_btn->setEnabled(false);
             return;
         }
-
-        struct StackEntry {
-            int level = 2;
-            QTreeWidgetItem* item = nullptr;
-        };
-        std::vector<StackEntry> stack;
 
         for (const auto& entry : parsed) {
             if (!entry.is_object()) {
@@ -828,23 +1443,25 @@ struct ArticleReader::Impl {
                 continue;
             }
 
-            while (!stack.empty() && stack.back().level >= level) {
-                stack.pop_back();
-            }
-
-            QTreeWidgetItem* item = stack.empty()
-                                        ? new QTreeWidgetItem(toc_tree)
-                                        : new QTreeWidgetItem(stack.back().item);
+            const int indent_levels = std::max(0, level - 2);
+            const QString prefix(static_cast<qsizetype>(indent_levels * 2), QLatin1Char(' '));
             const QString title_q = toQString(title_str);
-            item->setText(0, title_q);
-            item->setToolTip(0, title_q);
-            item->setData(0, Qt::UserRole, toQString(id_str));
-
-            stack.push_back(StackEntry{level, item});
+            QAction* act = outline_menu->addAction(prefix + title_q);
+            const QString anchor_q = toQString(id_str);
+            QObject::connect(act, &QAction::triggered, owner, [this, anchor_q]() {
+                if (article_view_btn != nullptr) {
+                    article_view_btn->setChecked(true);
+                }
+                if (content_stack != nullptr) {
+                    content_stack->setCurrentIndex(0);
+                }
+                if (reader_browser != nullptr && !anchor_q.isEmpty()) {
+                    reader_browser->scrollToAnchor(anchor_q);
+                }
+            });
         }
 
-        toc_tree->expandAll();
-        updateTocVisibility();
+        outline_btn->setEnabled(!outline_menu->isEmpty());
     }
 
     void populateCategories(const std::string& categories_json) {
@@ -872,13 +1489,20 @@ struct ArticleReader::Impl {
         }
     }
 
-    void refreshInspectorTabTitles() {
-        inspector_tabs->setTabText(
-            0, QStringLiteral("Outgoing (%1)").arg(outgoing_model->rowCount()));
-        inspector_tabs->setTabText(
-            1, QStringLiteral("Referenced By (%1)").arg(incoming_model->rowCount()));
-        inspector_tabs->setTabText(
-            2, QStringLiteral("Categories (%1)").arg(categories_list->count()));
+    void refreshConnectionsTabTitles() {
+        connections_tabs->setTabText(
+            0, QStringLiteral("Outgoing (%1)")
+                   .arg(formatWithCommas(
+                       static_cast<std::uint64_t>(std::max(0, outgoing_model->rowCount())))));
+        connections_tabs->setTabText(
+            1,
+            QStringLiteral("Referenced By (%1)")
+                .arg(formatWithCommas(
+                    static_cast<std::uint64_t>(std::max(0, incoming_model->rowCount())))));
+        connections_tabs->setTabText(
+            2, QStringLiteral("Categories (%1)")
+                   .arg(formatWithCommas(
+                       static_cast<std::uint64_t>(std::max(0, categories_list->count())))));
     }
 };
 
@@ -901,13 +1525,14 @@ void ArticleReader::setDataset(const storage::MappedGraphStore* store,
     impl_->nav_history.clear();
     impl_->history_idx.reset();
     impl_->current_doc_id = core::kInvalidDocId;
+    impl_->infobox_expanded = false;
     showEmptyState();
 }
 
 void ArticleReader::applyTheme(const theme::ThemePalette& palette) {
     impl_->palette = palette;
     impl_->refreshIcons();
-    impl_->reapplyHtmlPreservingScroll();
+    impl_->renderCurrentDocument(true);
 }
 
 void ArticleReader::displayArticle(core::DocId doc_id, bool push_history) {
@@ -931,21 +1556,30 @@ void ArticleReader::displayArticle(core::DocId doc_id, bool push_history) {
         }
     }
 
+    if (doc_id != impl_->current_doc_id) {
+        impl_->infobox_expanded = false;
+    }
     impl_->current_doc_id = doc_id;
     impl_->updateNavButtons();
 
     const std::string_view graph_title = graph.title(doc_id);
     const auto& meta = graph.meta(doc_id);
     impl_->title_label->setText(toQString(graph_title));
-    impl_->category_badge->setText(toQString(core::categoryName(meta.primary_category_id)));
-    impl_->class_badge->setText(formatStructuralClassDisplay(meta.structuralClassEnum()));
-    impl_->meta_label->setText(toQString(std::format(
-        "In {} | Out {} | PR {:.3f}% | Community {}",
-        meta.in_degree,
-        meta.out_degree,
-        static_cast<double>(meta.pagerank_score) * 100.0,
-        meta.community_id)));
-    impl_->meta_widget->setVisible(true);
+
+    QString meta_line = QStringLiteral("%1 - %2 incoming, %3 outgoing - Community %4")
+                            .arg(toQString(core::categoryName(meta.primary_category_id)),
+                                 formatWithCommas(meta.in_degree),
+                                 formatWithCommas(meta.out_degree))
+                            .arg(meta.community_id);
+    const core::StructuralClass cls = meta.structuralClassEnum();
+    if (cls != core::StructuralClass::Normal) {
+        meta_line.append(QStringLiteral(" - %1").arg(humanStructuralClassSingular(cls)));
+    }
+    impl_->meta_label->setText(meta_line);
+    impl_->meta_label->setToolTip(
+        QStringLiteral("PageRank: %1%")
+            .arg(static_cast<double>(meta.pagerank_score) * 100.0, 0, 'f', 3));
+    impl_->meta_label->setVisible(true);
 
     impl_->outgoing_model->setOrigin(&graph, doc_id);
     impl_->incoming_model->setOrigin(&graph, doc_id);
@@ -957,47 +1591,49 @@ void ArticleReader::displayArticle(core::DocId doc_id, bool push_history) {
                 impl_->title_label->setText(toQString(fetched->title));
             }
             impl_->current_raw_body_html = toQString(fetched->html_body);
-            impl_->populateToc(fetched->toc_json);
+            impl_->populateOutlineMenu(fetched->toc_json);
             impl_->populateCategories(fetched->categories_json);
         } else {
             impl_->current_raw_body_html = QStringLiteral(
                 "<p>Could not load article body for <strong>%1</strong>: %2</p>")
                                                .arg(toQString(graph_title).toHtmlEscaped(),
                                                     toQString(fetched.error()).toHtmlEscaped());
-            impl_->populateToc({});
+            impl_->populateOutlineMenu({});
             impl_->populateCategories({});
         }
     } else {
         impl_->current_raw_body_html = QStringLiteral(
             "<p>Article database is not open. Graph neighborhood metadata for "
-            "<strong>%1</strong> remains available in the Link Inspector.</p>")
+            "<strong>%1</strong> remains available in Connections.</p>")
                                            .arg(toQString(graph_title).toHtmlEscaped());
-        impl_->populateToc({});
+        impl_->populateOutlineMenu({});
         impl_->populateCategories({});
     }
 
-    impl_->refreshInspectorTabTitles();
-    impl_->reader_browser->setHtml(wrapReaderHtml(
-        impl_->palette, impl_->fonts, impl_->current_raw_body_html, impl_->zoom_percent));
-    if (QScrollBar* vbar = impl_->reader_browser->verticalScrollBar()) {
-        vbar->setValue(0);
-    }
+    impl_->refreshConnectionsTabTitles();
+    impl_->renderCurrentDocument(false);
 }
 
 void ArticleReader::showEmptyState() {
     impl_->current_doc_id = core::kInvalidDocId;
+    impl_->infobox_expanded = false;
     impl_->outgoing_model->clear();
     impl_->incoming_model->clear();
-    impl_->toc_tree->clear();
+    impl_->populateOutlineMenu({});
     impl_->categories_list->clear();
-    impl_->updateTocVisibility();
-    impl_->refreshInspectorTabTitles();
+    impl_->refreshConnectionsTabTitles();
     impl_->updateNavButtons();
 
-    impl_->category_badge->clear();
-    impl_->class_badge->clear();
+    if (impl_->article_view_btn != nullptr) {
+        impl_->article_view_btn->setChecked(true);
+    }
+    if (impl_->content_stack != nullptr) {
+        impl_->content_stack->setCurrentIndex(0);
+    }
+
     impl_->meta_label->clear();
-    impl_->meta_widget->setVisible(false);
+    impl_->meta_label->setToolTip(QString());
+    impl_->meta_label->setVisible(false);
 
     if (impl_->store == nullptr || !impl_->store->isLoaded()) {
         impl_->title_label->setText(QStringLiteral("No Dataset Loaded"));
@@ -1005,7 +1641,7 @@ void ArticleReader::showEmptyState() {
             "<h2>SimpleWiki Network Explorer</h2>"
             "<p>No processed dataset is loaded yet. Open a directory containing "
             "<code>graph.bin</code>, <code>layout.bin</code>, and <code>articles.db</code> "
-            "from the toolbar or launch with <code>--data-dir &lt;path&gt;</code>.</p>");
+            "from Settings or launch with <code>--data-dir &lt;path&gt;</code>.</p>");
     } else {
         impl_->title_label->setText(QStringLiteral("Explore Articles"));
         impl_->current_raw_body_html = QStringLiteral(
@@ -1013,15 +1649,11 @@ void ArticleReader::showEmptyState() {
             "<p>Loaded <strong>%1</strong> articles and <strong>%2</strong> directed links.</p>"
             "<p>Select a node on the graph canvas or search in the sidebar to inspect an "
             "article.</p>")
-                                           .arg(impl_->store->graph().nodeCount())
-                                           .arg(impl_->store->graph().edgeCount());
+                                           .arg(formatWithCommas(impl_->store->graph().nodeCount()),
+                                                formatWithCommas(impl_->store->graph().edgeCount()));
     }
 
-    impl_->reader_browser->setHtml(wrapReaderHtml(
-        impl_->palette, impl_->fonts, impl_->current_raw_body_html, impl_->zoom_percent));
-    if (QScrollBar* vbar = impl_->reader_browser->verticalScrollBar()) {
-        vbar->setValue(0);
-    }
+    impl_->renderCurrentDocument(false);
 }
 
 void ArticleReader::setRaceModeLocked(bool locked) {
@@ -1030,14 +1662,19 @@ void ArticleReader::setRaceModeLocked(bool locked) {
     }
     impl_->race_mode_locked = locked;
 
+    if (impl_->connections_view_btn != nullptr) {
+        impl_->connections_view_btn->setEnabled(!locked);
+    }
+    if (impl_->connections_tabs != nullptr) {
+        impl_->connections_tabs->setEnabled(!locked);
+    }
     if (locked) {
-        impl_->inspector_toggle_btn->setEnabled(false);
-        impl_->inspector_tabs->setEnabled(false);
-        impl_->setInspectorVisible(false);
-    } else {
-        impl_->inspector_toggle_btn->setEnabled(true);
-        impl_->inspector_tabs->setEnabled(true);
-        impl_->setInspectorVisible(impl_->inspector_toggle_btn->isChecked());
+        if (impl_->article_view_btn != nullptr) {
+            impl_->article_view_btn->setChecked(true);
+        }
+        if (impl_->content_stack != nullptr) {
+            impl_->content_stack->setCurrentIndex(0);
+        }
     }
 
     impl_->updateNavButtons();
@@ -1050,7 +1687,7 @@ void ArticleReader::setZoomPercent(int percent) {
     }
     impl_->zoom_percent = clamped;
     impl_->updateZoomControls();
-    impl_->reapplyHtmlPreservingScroll();
+    impl_->renderCurrentDocument(true);
 }
 
 void ArticleReader::goBack() {

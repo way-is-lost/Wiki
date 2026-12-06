@@ -1,6 +1,5 @@
 #include "ui/main_window.hpp"
 #include "ui/theme/font_loader.hpp"
-#include "ui/theme/theme_palette.hpp"
 
 #include <QApplication>
 #include <QCommandLineOption>
@@ -9,6 +8,7 @@
 #include <QMessageBox>
 #include <QString>
 #include <QStringList>
+#include <QStyleFactory>
 #include <QSurfaceFormat>
 
 #include <array>
@@ -57,6 +57,9 @@ int main(int argc, char* argv[]) {
     QSurfaceFormat::setDefaultFormat(format);
 
     QApplication app(argc, argv);
+    QApplication::setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+    QApplication::setEffectEnabled(Qt::UI_AnimateCombo, false);
+    QApplication::setEffectEnabled(Qt::UI_FadeMenu, false);
     QApplication::setApplicationName(QStringLiteral("SimpleWiki Network Explorer"));
     QApplication::setOrganizationName(QStringLiteral("WikiExplorer"));
     QApplication::setApplicationVersion(QStringLiteral("0.1.0"));
@@ -81,7 +84,6 @@ int main(int argc, char* argv[]) {
     parser.process(app);
 
     wiki::ui::MainWindow window(*fonts);
-    window.applyTheme(wiki::ui::theme::ThemePalette::obsidianDark());
 
     bool explicit_load_failed = false;
     QString explicit_arg;

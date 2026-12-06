@@ -12,6 +12,7 @@
 #include <QFontDatabase>
 #include <QGuiApplication>
 #include <QImage>
+#include <QPalette>
 #include <QPixmap>
 #include <QSize>
 
@@ -87,6 +88,19 @@ QGuiApplication& ensureOffscreenGuiApp() {
     return *app;
 }
 
+[[nodiscard]] QString extractQssRuleBody(const QString& qss, const QString& selector) {
+    const qsizetype sel_idx = qss.indexOf(selector + QStringLiteral(" {"));
+    if (sel_idx < 0) {
+        return {};
+    }
+    const qsizetype open_idx = qss.indexOf(QChar('{'), sel_idx);
+    const qsizetype close_idx = qss.indexOf(QChar('}'), open_idx + 1);
+    if (open_idx < 0 || close_idx < 0) {
+        return {};
+    }
+    return qss.mid(open_idx + 1, close_idx - open_idx - 1);
+}
+
 }  // namespace
 
 TEST_CASE("Built-in themes match design tokens and polarity", "[theme]") {
@@ -99,127 +113,128 @@ TEST_CASE("Built-in themes match design tokens and polarity", "[theme]") {
     const auto& obsidian_dark = themes[0];
     CHECK(obsidian_dark.name == "Obsidian Dark");
     CHECK(obsidian_dark.is_dark);
-    CHECK(obsidian_dark.window_bg == QColor("#0D1117"));
-    CHECK(obsidian_dark.panel_bg == QColor("#161B22"));
-    CHECK(obsidian_dark.canvas_bg == QColor("#090C10"));
-    CHECK(obsidian_dark.accent == QColor("#58A6FF"));
-    CHECK(obsidian_dark.edge_outgoing == QColor("#58A6FF"));
-    CHECK(obsidian_dark.edge_incoming == QColor("#3FB950"));
-    CHECK(obsidian_dark.edge_mutual == QColor("#D29922"));
-    CHECK(obsidian_dark.edge_path == QColor("#F85149"));
-    CHECK(obsidian_dark.edge_race == QColor("#39C5CF"));
+    CHECK(obsidian_dark.canvas_bg == QColor("#0E0F11"));
+    CHECK(obsidian_dark.window_bg == QColor("#141518"));
+    CHECK(obsidian_dark.panel_bg == QColor("#191B1F"));
+    CHECK(obsidian_dark.elevated_bg == QColor("#22252A"));
+    CHECK(obsidian_dark.input_bg == QColor("#111215"));
+    CHECK(obsidian_dark.hover_bg == QColor("#282C33"));
+    CHECK(obsidian_dark.border == QColor("#2A2D34"));
+    CHECK(obsidian_dark.border_strong == QColor("#3D424D"));
+    CHECK(obsidian_dark.text_primary == QColor("#EAECEF"));
+    CHECK(obsidian_dark.text_secondary == QColor("#A3A8B2"));
+    CHECK(obsidian_dark.text_muted == QColor("#6E7480"));
+    CHECK(obsidian_dark.accent == QColor("#C98A4B"));
+    CHECK(obsidian_dark.node_selected == QColor("#F5F3EE"));
+    CHECK(obsidian_dark.edge_outgoing == QColor("#6C9BC4"));
+    CHECK(obsidian_dark.edge_incoming == QColor("#6BA883"));
+    CHECK(obsidian_dark.edge_mutual == QColor("#C98A4B"));
+    CHECK(obsidian_dark.edge_path == QColor("#CC6B61"));
+    CHECK(obsidian_dark.edge_race == QColor("#67ACA9"));
 
     const auto& crisp_daylight = themes[1];
     CHECK(crisp_daylight.name == "Crisp Daylight");
     CHECK_FALSE(crisp_daylight.is_dark);
-    CHECK(crisp_daylight.window_bg == QColor("#FFFFFF"));
-    CHECK(crisp_daylight.panel_bg == QColor("#F6F8FA"));
-    CHECK(crisp_daylight.canvas_bg == QColor("#F8F9FB"));
-    CHECK(crisp_daylight.accent == QColor("#0969DA"));
+    CHECK(crisp_daylight.canvas_bg == QColor("#F5F4F0"));
+    CHECK(crisp_daylight.window_bg == QColor("#FAF9F6"));
+    CHECK(crisp_daylight.panel_bg == QColor("#F0EFEA"));
+    CHECK(crisp_daylight.elevated_bg == QColor("#FFFFFF"));
+    CHECK(crisp_daylight.input_bg == QColor("#FFFFFF"));
+    CHECK(crisp_daylight.hover_bg == QColor("#E6E4DD"));
+    CHECK(crisp_daylight.border == QColor("#DCD9D0"));
+    CHECK(crisp_daylight.border_strong == QColor("#BEB9AD"));
+    CHECK(crisp_daylight.text_primary == QColor("#1C1E21"));
+    CHECK(crisp_daylight.text_secondary == QColor("#525760"));
+    CHECK(crisp_daylight.text_muted == QColor("#7C828C"));
+    CHECK(crisp_daylight.accent == QColor("#24598F"));
+    CHECK(crisp_daylight.node_selected == QColor("#16181C"));
 
     const auto& midnight_slate = themes[2];
     CHECK(midnight_slate.name == "Midnight Slate");
     CHECK(midnight_slate.is_dark);
-    CHECK(midnight_slate.window_bg == QColor("#1A1B26"));
-    CHECK(midnight_slate.panel_bg == QColor("#16161E"));
-    CHECK(midnight_slate.elevated_bg == QColor("#24283B"));
-    CHECK(midnight_slate.canvas_bg == QColor("#11121A"));
-    CHECK(midnight_slate.border == QColor("#292E42"));
-    CHECK(midnight_slate.text_primary == QColor("#C0CAF5"));
-    CHECK(midnight_slate.text_secondary == QColor("#7982A9"));
-    CHECK(midnight_slate.accent == QColor("#7AA2F7"));
-    CHECK(midnight_slate.edge_outgoing == QColor("#7AA2F7"));
-    CHECK(midnight_slate.edge_incoming == QColor("#73DACA"));
-    CHECK(midnight_slate.edge_mutual == QColor("#E0AF68"));
-    CHECK(midnight_slate.edge_path == QColor("#F7768E"));
-    CHECK(midnight_slate.edge_race == QColor("#2AC3DE"));
+    CHECK(midnight_slate.canvas_bg == QColor("#0C1017"));
+    CHECK(midnight_slate.window_bg == QColor("#111620"));
+    CHECK(midnight_slate.panel_bg == QColor("#161C28"));
+    CHECK(midnight_slate.elevated_bg == QColor("#1E2636"));
+    CHECK(midnight_slate.border == QColor("#263144"));
+    CHECK(midnight_slate.text_primary == QColor("#E2E7F0"));
+    CHECK(midnight_slate.accent == QColor("#6EA4D8"));
+    CHECK(midnight_slate.node_selected == QColor("#F2F5FA"));
 
     const auto& nord_polar = themes[3];
     CHECK(nord_polar.name == "Nord Polar");
     CHECK(nord_polar.is_dark);
-    CHECK(nord_polar.window_bg == QColor("#2E3440"));
-    CHECK(nord_polar.panel_bg == QColor("#242933"));
-    CHECK(nord_polar.elevated_bg == QColor("#3B4252"));
-    CHECK(nord_polar.canvas_bg == QColor("#1E222A"));
-    CHECK(nord_polar.border == QColor("#434C5E"));
-    CHECK(nord_polar.text_primary == QColor("#ECEFF4"));
-    CHECK(nord_polar.text_secondary == QColor("#D8DEE9"));
-    CHECK(nord_polar.accent == QColor("#88C0D0"));
-    CHECK(nord_polar.edge_outgoing == QColor("#88C0D0"));
-    CHECK(nord_polar.edge_incoming == QColor("#A3BE8C"));
-    CHECK(nord_polar.edge_mutual == QColor("#EBCB8B"));
-    CHECK(nord_polar.edge_path == QColor("#BF616A"));
-    CHECK(nord_polar.edge_race == QColor("#81A1C1"));
+    CHECK(nord_polar.canvas_bg == QColor("#1C2026"));
+    CHECK(nord_polar.window_bg == QColor("#232830"));
+    CHECK(nord_polar.panel_bg == QColor("#282E38"));
+    CHECK(nord_polar.elevated_bg == QColor("#323946"));
+    CHECK(nord_polar.border == QColor("#3B4352"));
+    CHECK(nord_polar.text_primary == QColor("#E6EAF0"));
+    CHECK(nord_polar.accent == QColor("#7CB4BE"));
+    CHECK(nord_polar.node_selected == QColor("#F2F4F7"));
 
     const auto& gruvbox_espresso = themes[4];
     CHECK(gruvbox_espresso.name == "Gruvbox Espresso");
     CHECK(gruvbox_espresso.is_dark);
-    CHECK(gruvbox_espresso.window_bg == QColor("#1D2021"));
-    CHECK(gruvbox_espresso.panel_bg == QColor("#282828"));
-    CHECK(gruvbox_espresso.elevated_bg == QColor("#32302F"));
-    CHECK(gruvbox_espresso.canvas_bg == QColor("#141617"));
-    CHECK(gruvbox_espresso.border == QColor("#3C3836"));
-    CHECK(gruvbox_espresso.text_primary == QColor("#EBDBB2"));
-    CHECK(gruvbox_espresso.text_secondary == QColor("#BDAE93"));
-    CHECK(gruvbox_espresso.accent == QColor("#83A598"));
-    CHECK(gruvbox_espresso.edge_outgoing == QColor("#83A598"));
-    CHECK(gruvbox_espresso.edge_incoming == QColor("#B8BB26"));
-    CHECK(gruvbox_espresso.edge_mutual == QColor("#FABD2F"));
-    CHECK(gruvbox_espresso.edge_path == QColor("#FB4934"));
-    CHECK(gruvbox_espresso.edge_race == QColor("#8EC07C"));
+    CHECK(gruvbox_espresso.canvas_bg == QColor("#151311"));
+    CHECK(gruvbox_espresso.window_bg == QColor("#1C1916"));
+    CHECK(gruvbox_espresso.panel_bg == QColor("#24201C"));
+    CHECK(gruvbox_espresso.elevated_bg == QColor("#2E2924"));
+    CHECK(gruvbox_espresso.border == QColor("#3D362F"));
+    CHECK(gruvbox_espresso.text_primary == QColor("#EADCC6"));
+    CHECK(gruvbox_espresso.accent == QColor("#D08752"));
+    CHECK(gruvbox_espresso.node_selected == QColor("#F7EEDF"));
 
     const auto& monokai_carbon = themes[5];
     CHECK(monokai_carbon.name == "Monokai Carbon");
     CHECK(monokai_carbon.is_dark);
-    CHECK(monokai_carbon.window_bg == QColor("#1E1F1C"));
-    CHECK(monokai_carbon.panel_bg == QColor("#272822"));
-    CHECK(monokai_carbon.elevated_bg == QColor("#33342C"));
-    CHECK(monokai_carbon.canvas_bg == QColor("#161714"));
-    CHECK(monokai_carbon.border == QColor("#3E3D32"));
-    CHECK(monokai_carbon.text_primary == QColor("#F8F8F2"));
-    CHECK(monokai_carbon.text_secondary == QColor("#A6A596"));
-    CHECK(monokai_carbon.accent == QColor("#66D9EF"));
-    CHECK(monokai_carbon.edge_outgoing == QColor("#66D9EF"));
-    CHECK(monokai_carbon.edge_incoming == QColor("#A6E22E"));
-    CHECK(monokai_carbon.edge_mutual == QColor("#E6DB74"));
-    CHECK(monokai_carbon.edge_path == QColor("#F92672"));
-    CHECK(monokai_carbon.edge_race == QColor("#AE81FF"));
+    CHECK(monokai_carbon.canvas_bg == QColor("#141513"));
+    CHECK(monokai_carbon.window_bg == QColor("#1B1C19"));
+    CHECK(monokai_carbon.panel_bg == QColor("#222420"));
+    CHECK(monokai_carbon.elevated_bg == QColor("#2B2D28"));
+    CHECK(monokai_carbon.border == QColor("#373A33"));
+    CHECK(monokai_carbon.text_primary == QColor("#EFEFE9"));
+    CHECK(monokai_carbon.accent == QColor("#89B87A"));
+    CHECK(monokai_carbon.node_selected == QColor("#F7F7F2"));
 
     const auto& solarized_paper = themes[6];
     CHECK(solarized_paper.name == "Solarized Paper");
     CHECK_FALSE(solarized_paper.is_dark);
-    CHECK(solarized_paper.window_bg == QColor("#FDF6E3"));
-    CHECK(solarized_paper.panel_bg == QColor("#EEE8D5"));
-    CHECK(solarized_paper.elevated_bg == QColor("#F5EFDC"));
-    CHECK(solarized_paper.canvas_bg == QColor("#F7F0DC"));
-    CHECK(solarized_paper.border == QColor("#D3CBB8"));
-    CHECK(solarized_paper.text_primary == QColor("#073642"));
-    CHECK(solarized_paper.text_secondary == QColor("#586E75"));
-    CHECK(solarized_paper.accent == QColor("#268BD2"));
-    CHECK(solarized_paper.edge_outgoing == QColor("#268BD2"));
-    CHECK(solarized_paper.edge_incoming == QColor("#859900"));
-    CHECK(solarized_paper.edge_mutual == QColor("#B58900"));
-    CHECK(solarized_paper.edge_path == QColor("#DC322F"));
-    CHECK(solarized_paper.edge_race == QColor("#2AA198"));
+    CHECK(solarized_paper.canvas_bg == QColor("#F3ECD9"));
+    CHECK(solarized_paper.window_bg == QColor("#F8F2E2"));
+    CHECK(solarized_paper.panel_bg == QColor("#EDE5CE"));
+    CHECK(solarized_paper.elevated_bg == QColor("#FBF7EC"));
+    CHECK(solarized_paper.border == QColor("#D6CCB3"));
+    CHECK(solarized_paper.text_primary == QColor("#1B353C"));
+    CHECK(solarized_paper.accent == QColor("#1F6E8C"));
+    CHECK(solarized_paper.node_selected == QColor("#14262B"));
 
     const auto& arctic_mist = themes[7];
     CHECK(arctic_mist.name == "Arctic Mist");
     CHECK_FALSE(arctic_mist.is_dark);
-    CHECK(arctic_mist.window_bg == QColor("#F0F4F8"));
-    CHECK(arctic_mist.panel_bg == QColor("#E6EDF5"));
+    CHECK(arctic_mist.canvas_bg == QColor("#EEF2F5"));
+    CHECK(arctic_mist.window_bg == QColor("#F6F8FA"));
+    CHECK(arctic_mist.panel_bg == QColor("#E8EEF3"));
     CHECK(arctic_mist.elevated_bg == QColor("#FFFFFF"));
-    CHECK(arctic_mist.canvas_bg == QColor("#F7FAFD"));
-    CHECK(arctic_mist.border == QColor("#CBD5E1"));
-    CHECK(arctic_mist.text_primary == QColor("#1A202C"));
-    CHECK(arctic_mist.text_secondary == QColor("#4A5568"));
-    CHECK(arctic_mist.accent == QColor("#2B6CB0"));
-    CHECK(arctic_mist.edge_outgoing == QColor("#2B6CB0"));
-    CHECK(arctic_mist.edge_incoming == QColor("#2F855A"));
-    CHECK(arctic_mist.edge_mutual == QColor("#B7791F"));
-    CHECK(arctic_mist.edge_path == QColor("#C53030"));
-    CHECK(arctic_mist.edge_race == QColor("#2C7A7B"));
+    CHECK(arctic_mist.border == QColor("#CFD9E3"));
+    CHECK(arctic_mist.text_primary == QColor("#1B2430"));
+    CHECK(arctic_mist.accent == QColor("#2C628F"));
+    CHECK(arctic_mist.node_selected == QColor("#131B24"));
 
     for (const auto& t : themes) {
+        CHECK(t.selection_bg.isValid());
+        CHECK(t.badge_bg.isValid());
+        CHECK(t.reader_infobox_bg.isValid());
+        CHECK(t.reader_code_bg.isValid());
+        CHECK(t.reader_redlink.isValid());
+        CHECK(t.node_default.isValid());
+        CHECK(t.node_selected.isValid());
+        CHECK(t.node_hover.isValid());
+        if (t.is_dark) {
+            CHECK(t.node_selected.lightnessF() > 0.85f);
+        } else {
+            CHECK(t.node_selected.lightnessF() < 0.20f);
+        }
         for (const QColor& c : t.category_colors) {
             CHECK(c.isValid());
         }
@@ -297,27 +312,101 @@ TEST_CASE("ThemePalette expands QSS, reader CSS, and GL uniforms cleanly", "[the
         CHECK(qss.contains(QStringLiteral("IBM Plex Sans")));
         CHECK(qss.contains(QStringLiteral("IBM Plex Mono")));
         CHECK(qss.contains(QStringLiteral("QMainWindow")));
+        CHECK(qss.contains(QStringLiteral("QDialog")));
+        CHECK(qss.contains(QStringLiteral("QDialogButtonBox")));
         CHECK(qss.contains(QStringLiteral("QSplitter::handle")));
         CHECK(qss.contains(QStringLiteral("QToolBar")));
         CHECK(qss.contains(QStringLiteral("QToolButton")));
+        CHECK(qss.contains(QStringLiteral("QToolButton[shellToggle=\"true\"]")));
+        CHECK(qss.contains(QStringLiteral("QFrame[segmented=\"true\"]")));
+        CHECK(qss.contains(QStringLiteral("QToolButton[segment=\"true\"]")));
+        CHECK(qss.contains(QStringLiteral("QPushButton[segment=\"true\"]")));
         CHECK(qss.contains(QStringLiteral("QToolButton[accordion=\"true\"]")));
         CHECK(qss.contains(QStringLiteral("QScrollArea")));
         CHECK(qss.contains(QStringLiteral("QLineEdit")));
         CHECK(qss.contains(QStringLiteral("QPushButton")));
+        CHECK(qss.contains(QStringLiteral("QPushButton[accent=\"true\"]")));
+        CHECK(qss.contains(QStringLiteral("QPushButton[destructive=\"true\"]")));
         CHECK(qss.contains(QStringLiteral("QComboBox")));
         CHECK(qss.contains(QStringLiteral("QComboBox::drop-down")));
         CHECK(qss.contains(QStringLiteral("QComboBox::down-arrow")));
         CHECK(qss.contains(QStringLiteral("QCheckBox")));
+        CHECK(qss.contains(QStringLiteral("QSlider::groove:horizontal")));
+        CHECK(qss.contains(QStringLiteral("QSlider::handle:horizontal")));
         CHECK(qss.contains(QStringLiteral("QListView")));
         CHECK(qss.contains(QStringLiteral("QTreeView")));
+        CHECK(qss.contains(QStringLiteral("QTableView")));
+        CHECK(qss.contains(QStringLiteral("QTabWidget::pane")));
+        CHECK(qss.contains(QStringLiteral("QTabBar::tab:selected")));
+        CHECK(qss.contains(QStringLiteral("QTabBar::scroller")));
+        CHECK(qss.contains(QStringLiteral("QTabBar QToolButton")));
         CHECK(qss.contains(QStringLiteral("QTextBrowser")));
         CHECK(qss.contains(QStringLiteral("QScrollBar")));
         CHECK(qss.contains(QStringLiteral("QLabel")));
         CHECK(qss.contains(QStringLiteral("QFrame")));
+        CHECK(qss.contains(QStringLiteral("QFrame[hud=\"true\"]")));
+        CHECK(qss.contains(QStringLiteral("QMenu")));
         CHECK(qss.contains(QStringLiteral("QStatusBar")));
         CHECK(qss.contains(QStringLiteral("QToolTip")));
         CHECK(qss.contains(theme.window_bg.name(QColor::HexRgb).toUpper()));
         CHECK(qss.contains(theme.accent.name(QColor::HexRgb).toUpper()));
+
+        // Verify border soup is eliminated on docked structural containers.
+        for (const QString& container : {
+                 QStringLiteral("QTabWidget::pane"),
+                 QStringLiteral("QListView"),
+                 QStringLiteral("QTreeView"),
+                 QStringLiteral("QTableView"),
+                 QStringLiteral("QTextBrowser"),
+             }) {
+            const QString body = extractQssRuleBody(qss, container);
+            INFO("Container: " << container.toStdString());
+            REQUIRE_FALSE(body.isEmpty());
+            CHECK(body.contains(QStringLiteral("border: none;")));
+            CHECK(body.contains(QStringLiteral("border-radius: 0px;")));
+        }
+
+        // Verify explicit selection legibility in both active and inactive states.
+        CHECK(qss.contains(QStringLiteral("QTableView::item:selected")));
+        CHECK(qss.contains(QStringLiteral("QTableView::item:selected:active")));
+        CHECK(qss.contains(QStringLiteral("QTableView::item:selected:!active")));
+        CHECK(qss.contains(QStringLiteral("QListView::item:selected")));
+        CHECK(qss.contains(QStringLiteral("QListView::item:selected:active")));
+        CHECK(qss.contains(QStringLiteral("QListView::item:selected:!active")));
+        CHECK(qss.contains(QStringLiteral("QTreeView::item:selected")));
+        CHECK(qss.contains(QStringLiteral("QTreeView::item:selected:active")));
+        CHECK(qss.contains(QStringLiteral("QTreeView::item:selected:!active")));
+
+        // Verify QPalette covers Active, Inactive, and Disabled across all standard roles.
+        const QPalette pal = theme.buildApplicationPalette();
+        for (const auto group : {QPalette::Active, QPalette::Inactive, QPalette::Disabled}) {
+            CHECK(pal.color(group, QPalette::Window) == theme.window_bg);
+            CHECK(pal.color(group, QPalette::ToolTipBase) == theme.elevated_bg);
+            CHECK(pal.color(group, QPalette::PlaceholderText) == theme.text_muted);
+        }
+        for (const auto group : {QPalette::Active, QPalette::Inactive}) {
+            CHECK(pal.color(group, QPalette::WindowText) == theme.text_primary);
+            CHECK(pal.color(group, QPalette::Base) == theme.input_bg);
+            CHECK(pal.color(group, QPalette::AlternateBase) == theme.panel_bg);
+            CHECK(pal.color(group, QPalette::ToolTipText) == theme.text_primary);
+            CHECK(pal.color(group, QPalette::Text) == theme.text_primary);
+            CHECK(pal.color(group, QPalette::Button) == theme.elevated_bg);
+            CHECK(pal.color(group, QPalette::ButtonText) == theme.text_primary);
+            CHECK(pal.color(group, QPalette::HighlightedText) == theme.text_primary);
+            CHECK(pal.color(group, QPalette::Link) == theme.accent);
+        }
+        CHECK(pal.color(QPalette::Active, QPalette::Highlight) == theme.selection_bg);
+        CHECK(pal.color(QPalette::Inactive, QPalette::Highlight) == theme.hover_bg);
+        CHECK(pal.color(QPalette::Disabled, QPalette::WindowText) == theme.text_muted);
+        CHECK(pal.color(QPalette::Disabled, QPalette::Base) == theme.panel_bg);
+        CHECK(pal.color(QPalette::Disabled, QPalette::AlternateBase) == theme.window_bg);
+        CHECK(pal.color(QPalette::Disabled, QPalette::ToolTipText) == theme.text_muted);
+        CHECK(pal.color(QPalette::Disabled, QPalette::Text) == theme.text_muted);
+        CHECK(pal.color(QPalette::Disabled, QPalette::Button) == theme.panel_bg);
+        CHECK(pal.color(QPalette::Disabled, QPalette::ButtonText) == theme.text_muted);
+        CHECK(pal.color(QPalette::Disabled, QPalette::Highlight) == theme.hover_bg);
+        CHECK(pal.color(QPalette::Disabled, QPalette::HighlightedText) == theme.text_muted);
+        CHECK(pal.color(QPalette::Disabled, QPalette::Link) == theme.text_muted);
 
         const QString css = theme.buildReaderCss(
             QStringLiteral("IBM Plex Sans"), QStringLiteral("IBM Plex Mono"));
@@ -325,6 +414,10 @@ TEST_CASE("ThemePalette expands QSS, reader CSS, and GL uniforms cleanly", "[the
         CHECK_FALSE(css.contains(QStringLiteral("{{")));
         CHECK_FALSE(css.contains(QStringLiteral("}}")));
         CHECK(css.contains(QStringLiteral("body")));
+        CHECK(css.contains(QStringLiteral("line-height: 1.65;")));
+        CHECK(css.contains(QStringLiteral(".article-wrap")));
+        CHECK(css.contains(QStringLiteral("max-width: 720px;")));
+        CHECK(css.contains(QStringLiteral(".infobox-toggle")));
         CHECK(css.contains(QStringLiteral("table.infobox")));
         CHECK(css.contains(QStringLiteral("width: 100%;")));
         CHECK(css.contains(QStringLiteral("width: 34%;")));
@@ -401,10 +494,10 @@ TEST_CASE("FontLoader registers all bundled IBM Plex TTF resources", "[theme][fo
     CHECK(all_families.contains(fonts->mono_family));
 }
 
-TEST_CASE("IconLoader loads and tints all 27 bundled Lucide SVG icons", "[theme][icons]") {
+TEST_CASE("IconLoader loads and tints all 29 bundled Lucide SVG icons", "[theme][icons]") {
     (void)ensureOffscreenGuiApp();
 
-    constexpr std::array<std::string_view, 27> kExpectedIcons = {{
+    constexpr std::array<std::string_view, 29> kExpectedIcons = {{
         "panel-left",
         "panel-right",
         "folder-open",
@@ -432,13 +525,16 @@ TEST_CASE("IconLoader loads and tints all 27 bundled Lucide SVG icons", "[theme]
         "square",
         "shuffle",
         "compass",
+        "settings",
+        "x",
     }};
 
-    const QColor tint = wiki::ui::theme::ThemePalette::obsidianDark().accent;
+    const QColor warm_tint = wiki::ui::theme::ThemePalette::obsidianDark().accent;
+    const QColor cool_tint = wiki::ui::theme::ThemePalette::crispDaylight().accent;
     for (const std::string_view name : kExpectedIcons) {
         INFO("Icon: " << name);
         CHECK(wiki::ui::theme::IconLoader::hasIcon(name));
-        const QIcon icon = wiki::ui::theme::IconLoader::tintedIcon(name, tint, 16);
+        const QIcon icon = wiki::ui::theme::IconLoader::tintedIcon(name, warm_tint, 16);
         CHECK_FALSE(icon.isNull());
 
         const QPixmap pm1x = icon.pixmap(QSize(16, 16), 1.0);
@@ -451,22 +547,36 @@ TEST_CASE("IconLoader loads and tints all 27 bundled Lucide SVG icons", "[theme]
         CHECK_THAT(pm2x.devicePixelRatio(), Catch::Matchers::WithinAbs(2.0, 1e-6));
 
         const QImage img = pm1x.toImage();
-        bool has_tinted_pixel = false;
-        for (int y = 0; y < img.height() && !has_tinted_pixel; ++y) {
+        bool has_warm_pixel = false;
+        for (int y = 0; y < img.height() && !has_warm_pixel; ++y) {
             for (int x = 0; x < img.width(); ++x) {
                 const QColor px = img.pixelColor(x, y);
-                if (px.alpha() > 0 && px.blue() > px.red()) {
-                    has_tinted_pixel = true;
+                if (px.alpha() > 0 && px.red() > px.blue()) {
+                    has_warm_pixel = true;
                     break;
                 }
             }
         }
-        CHECK(has_tinted_pixel);
+        CHECK(has_warm_pixel);
+
+        const QIcon cool_icon = wiki::ui::theme::IconLoader::tintedIcon(name, cool_tint, 16);
+        const QImage cool_img = cool_icon.pixmap(QSize(16, 16), 1.0).toImage();
+        bool has_cool_pixel = false;
+        for (int y = 0; y < cool_img.height() && !has_cool_pixel; ++y) {
+            for (int x = 0; x < cool_img.width(); ++x) {
+                const QColor px = cool_img.pixelColor(x, y);
+                if (px.alpha() > 0 && px.blue() > px.red()) {
+                    has_cool_pixel = true;
+                    break;
+                }
+            }
+        }
+        CHECK(has_cool_pixel);
     }
 
     CHECK_FALSE(wiki::ui::theme::IconLoader::hasIcon("nonexistent-icon"));
     CHECK_FALSE(wiki::ui::theme::IconLoader::hasIcon("../icons/panel-left"));
-    CHECK(wiki::ui::theme::IconLoader::tintedIcon("nonexistent-icon", tint, 16).isNull());
-    CHECK(wiki::ui::theme::IconLoader::tintedIcon("panel-left", tint, 0).isNull());
+    CHECK(wiki::ui::theme::IconLoader::tintedIcon("nonexistent-icon", warm_tint, 16).isNull());
+    CHECK(wiki::ui::theme::IconLoader::tintedIcon("panel-left", warm_tint, 0).isNull());
     CHECK(wiki::ui::theme::IconLoader::tintedIcon("panel-left", QColor(), 16).isNull());
 }

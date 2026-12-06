@@ -32,6 +32,8 @@ public:
     void syncColorMode(graph::ColorMode mode);
     void syncNodeSizingMode(graph::NodeSizingMode mode);
     void ensureStructuralClassChecked(core::StructuralClass cls);
+    void clearHops();
+    void clearShortestPath();
 
     [[nodiscard]] std::uint8_t structuralClassMask() const noexcept;
 
@@ -43,7 +45,9 @@ signals:
     void primaryCategoryFilterChanged(int category_id);
     void highlightSubsetChanged(const std::vector<wiki::core::DocId>& subset);
     void shortestPathHighlighted(const std::vector<wiki::core::DocId>& path);
+    void shortestPathCleared();
     void hopDistancesComputed(const std::vector<std::uint8_t>& distances);
+    void hopsCleared();
     void statusMessageRequested(const QString& message, int timeout_ms);
 
 private:

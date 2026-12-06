@@ -27,5 +27,7 @@
         <file alias="square.svg">icons/square.svg</file>
         <file alias="shuffle.svg">icons/shuffle.svg</file>
         <file alias="compass.svg">icons/compass.svg</file>
+        <file alias="settings.svg">icons/settings.svg</file>
+        <file alias="x.svg">icons/x.svg</file>
     </qresource>
 </RCC>

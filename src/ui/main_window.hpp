@@ -8,6 +8,9 @@
 #include <filesystem>
 #include <memory>
 
+class QCloseEvent;
+class QShowEvent;
+
 namespace wiki::ui {
 
 class MainWindow : public QMainWindow {
@@ -19,6 +22,10 @@ public:
 
     bool loadDatasetDir(const std::filesystem::path& data_dir);
     void applyTheme(const theme::ThemePalette& palette);
+
+protected:
+    void closeEvent(QCloseEvent* event) override;
+    void showEvent(QShowEvent* event) override;
 
 private:
     struct Impl;

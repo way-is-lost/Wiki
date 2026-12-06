@@ -318,6 +318,10 @@ if(TARGET wiki_storage AND TARGET wiki_theme AND EXISTS "${CMAKE_CURRENT_SOURCE_
         src/ui/sidebar/control_sidebar.cpp
         src/ui/race/race_panel.hpp
         src/ui/race/race_panel.cpp
+        src/ui/settings/app_settings.hpp
+        src/ui/settings/app_settings.cpp
+        src/ui/settings/settings_dialog.hpp
+        src/ui/settings/settings_dialog.cpp
         src/ui/main_window.hpp
         src/ui/main_window.cpp
     )

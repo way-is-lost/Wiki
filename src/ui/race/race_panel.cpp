@@ -3,6 +3,7 @@
 #include "core/binary_codec.hpp"
 #include "core/csr_graph.hpp"
 #include "core/graph_algorithms.hpp"
+#include "ui/format_utils.hpp"
 #include "ui/theme/icon_loader.hpp"
 #include "ui/theme/themed_widgets.hpp"
 
@@ -239,73 +240,87 @@ struct RacePanel::Impl {
     QWidget* buildSetupPage(QWidget* parent) {
         auto* page = new QWidget(parent);
         auto* layout = new QVBoxLayout(page);
-        layout->setContentsMargins(0, 0, 0, 0);
-        layout->setSpacing(8);
+        layout->setContentsMargins(10, 10, 10, 10);
+        layout->setSpacing(10);
 
-        auto* card = new QFrame(page);
-        card->setProperty("card", true);
-        auto* card_layout = new QVBoxLayout(card);
-        card_layout->setContentsMargins(10, 10, 10, 10);
-        card_layout->setSpacing(8);
-
-        auto* heading = new QLabel(QStringLiteral("Wikipedia Link Race"), card);
-        QFont heading_font(fonts.sans_family, 11);
+        auto* heading = new QLabel(QStringLiteral("Wikipedia Link Race"), page);
+        QFont heading_font(fonts.sans_family, 12);
         heading_font.setWeight(QFont::DemiBold);
         heading->setFont(heading_font);
-        card_layout->addWidget(heading);
+        layout->addWidget(heading);
 
         auto* desc = new QLabel(
             QStringLiteral("Navigate from a Start article to a Target article using only "
                            "in-article links. Share a seed to compare runs."),
-            card);
+            page);
         desc->setWordWrap(true);
         desc->setProperty("secondary", true);
-        card_layout->addWidget(desc);
+        layout->addWidget(desc);
 
-        auto* seed_lbl = new QLabel(QStringLiteral("Seed"), card);
+        auto* seed_lbl = new QLabel(QStringLiteral("Seed"), page);
         seed_lbl->setProperty("secondary", true);
-        card_layout->addWidget(seed_lbl);
+        layout->addWidget(seed_lbl);
 
         auto* seed_row = new QHBoxLayout();
         seed_row->setSpacing(4);
-        seed_edit = new QLineEdit(card);
+        seed_edit = new QLineEdit(page);
         seed_edit->setProperty("mono", true);
         seed_edit->setFont(QFont(fonts.mono_family, 9));
         seed_edit->setPlaceholderText(QStringLiteral("Integer or text seed"));
 
-        random_seed_btn = new QToolButton(card);
+        random_seed_btn = new QToolButton(page);
         random_seed_btn->setToolTip(QStringLiteral("Generate random seed"));
         random_seed_btn->setAutoRaise(false);
         random_seed_btn->setIconSize(QSize(kButtonIconPx, kButtonIconPx));
 
         seed_row->addWidget(seed_edit, 1);
         seed_row->addWidget(random_seed_btn);
-        card_layout->addLayout(seed_row);
+        layout->addLayout(seed_row);
 
-        auto* diff_lbl = new QLabel(QStringLiteral("Difficulty / Par"), card);
+        auto* diff_lbl = new QLabel(QStringLiteral("Difficulty / Par"), page);
         diff_lbl->setProperty("secondary", true);
-        card_layout->addWidget(diff_lbl);
+        layout->addWidget(diff_lbl);
 
-        difficulty_combo = new theme::ThemedComboBox(card);
+        difficulty_combo = new theme::ThemedComboBox(page);
         for (std::size_t i = 0u; i < kDifficultyPresets.size(); ++i) {
             difficulty_combo->addItem(
                 QString::fromUtf8(kDifficultyPresets[i].label),
                 static_cast<int>(i));
         }
         difficulty_combo->setCurrentIndex(1);
-        card_layout->addWidget(difficulty_combo);
+        layout->addWidget(difficulty_combo);
 
-        start_btn = new QPushButton(QStringLiteral("Start Race"), card);
+        start_btn = new QPushButton(QStringLiteral("Start Race"), page);
         start_btn->setProperty("accent", true);
         start_btn->setIconSize(QSize(kButtonIconPx, kButtonIconPx));
-        card_layout->addWidget(start_btn);
+        layout->addWidget(start_btn);
 
-        setup_status_label = new QLabel(card);
+        setup_status_label = new QLabel(page);
         setup_status_label->setWordWrap(true);
         setup_status_label->setProperty("muted", true);
-        card_layout->addWidget(setup_status_label);
+        layout->addWidget(setup_status_label);
 
-        layout->addWidget(card);
+        auto* divider = new QFrame(page);
+        divider->setFrameShape(QFrame::HLine);
+        divider->setFixedHeight(1);
+        layout->addWidget(divider);
+
+        auto* rules_hdr = new QLabel(QStringLiteral("How It Works"), page);
+        QFont rules_font(fonts.sans_family, 10);
+        rules_font.setWeight(QFont::DemiBold);
+        rules_hdr->setFont(rules_font);
+        rules_hdr->setProperty("secondary", true);
+        layout->addWidget(rules_hdr);
+
+        auto* rules_body = new QLabel(
+            QStringLiteral("1. Pick a target separation range or shareable seed.\n"
+                           "2. Global search and graph shortcuts lock during play.\n"
+                           "3. Follow links inside the reader while your trail updates live on the map."),
+            page);
+        rules_body->setWordWrap(true);
+        rules_body->setProperty("muted", true);
+        layout->addWidget(rules_body);
+
         layout->addStretch(1);
 
         QObject::connect(random_seed_btn, &QToolButton::clicked, owner, [this]() {
@@ -350,8 +365,7 @@ struct RacePanel::Impl {
         active_target_hint_label = new QLabel(route_card);
         active_target_hint_label->setWordWrap(true);
         active_target_hint_label->setProperty("secondary", true);
-        active_target_hint_label->setProperty("mono", true);
-        active_target_hint_label->setFont(QFont(fonts.mono_family, 8));
+        active_target_hint_label->setFont(QFont(fonts.sans_family, 9));
 
         route_layout->addWidget(from_tag, 0, 0, Qt::AlignTop);
         route_layout->addWidget(active_start_label, 0, 1);
@@ -393,7 +407,7 @@ struct RacePanel::Impl {
         layout->addWidget(active_trail_list, 1);
 
         give_up_btn = new QPushButton(QStringLiteral("Give Up"), page);
-        give_up_btn->setIconSize(QSize(kButtonIconPx, kButtonIconPx));
+        give_up_btn->setProperty("destructive", true);
         layout->addWidget(give_up_btn);
 
         QObject::connect(give_up_btn, &QPushButton::clicked, owner, [this]() {
@@ -530,9 +544,6 @@ struct RacePanel::Impl {
         if (start_btn != nullptr) {
             start_btn->setIcon(theme::IconLoader::tintedIcon("play", accent_fg, kButtonIconPx));
         }
-        if (give_up_btn != nullptr) {
-            give_up_btn->setIcon(theme::IconLoader::tintedIcon("square", fg, kButtonIconPx));
-        }
         if (play_again_btn != nullptr) {
             play_again_btn->setIcon(
                 theme::IconLoader::tintedIcon("play", accent_fg, kButtonIconPx));
@@ -655,11 +666,11 @@ struct RacePanel::Impl {
 
         active_start_label->setText(toQString(start_title));
         active_target_label->setText(toQString(target_title));
-        active_target_hint_label->setText(toQString(std::format(
-            "Target info: {} | In: {} | Community {}",
-            core::categoryName(target_meta.primary_category_id),
-            target_meta.in_degree,
-            target_meta.community_id)));
+        active_target_hint_label->setText(
+            QStringLiteral("%1 - %2 incoming links - Community %3")
+                .arg(toQString(core::categoryName(target_meta.primary_category_id)),
+                     formatWithCommas(target_meta.in_degree),
+                     QString::number(target_meta.community_id)));
 
         active_timer_label->setText(QStringLiteral("00:00.0"));
         updateClicksParLabel();
@@ -671,6 +682,7 @@ struct RacePanel::Impl {
 
         emit owner->clearTrailsRequested();
         emit owner->raceActiveChanged(true);
+        emit owner->liveTrailUpdated(player_trail);
         emit owner->openArticleRequested(static_cast<std::uint32_t>(start_id));
         emit owner->statusMessageRequested(
             toQString(std::format(
@@ -682,7 +694,7 @@ struct RacePanel::Impl {
     void updateClicksParLabel() {
         if (active_clicks_par_label != nullptr) {
             active_clicks_par_label->setText(
-                QStringLiteral("Clicks: %1 | Par: %2").arg(clicks).arg(par_distance));
+                QStringLiteral("Clicks: %1 / Par: %2").arg(clicks).arg(par_distance));
         }
     }
 
@@ -784,6 +796,7 @@ void RacePanel::recordPlayerNavigation(core::DocId doc_id) {
     impl_->player_trail.push_back(doc_id);
     impl_->updateClicksParLabel();
     populateTrailWidget(impl_->active_trail_list, &graph, impl_->player_trail, false);
+    emit liveTrailUpdated(impl_->player_trail);
 
     if (doc_id == impl_->target_id) {
         impl_->enterPostGameView(true);

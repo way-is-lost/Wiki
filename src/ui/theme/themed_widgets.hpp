@@ -1,7 +1,10 @@
 #pragma once
 
+#include <QAbstractItemView>
+#include <QCheckBox>
 #include <QColor>
 #include <QComboBox>
+#include <QListView>
 #include <QPaintEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -9,13 +12,14 @@
 #include <QPen>
 #include <QRect>
 #include <QStyle>
+#include <QStyleOptionButton>
 #include <QStyleOptionComboBox>
 
 namespace wiki::ui::theme {
 
 /**
  * @brief QComboBox subclass that paints a crisp stroked chevron inside its
- *        drop-down indicator using active theme palette colors.
+ *        drop-down indicator and avoids native popup reveal flicker.
  */
 class ThemedComboBox : public QComboBox {
 public:
@@ -26,6 +30,19 @@ public:
         arrow_color_ = enabled_color;
         disabled_arrow_color_ = disabled_color;
         update();
+    }
+
+    void showPopup() override {
+        if (QAbstractItemView* popup_view = view(); popup_view != nullptr) {
+            if (auto* list_view = qobject_cast<QListView*>(popup_view); list_view != nullptr) {
+                list_view->setUniformItemSizes(true);
+            }
+            popup_view->style()->unpolish(popup_view);
+            popup_view->style()->polish(popup_view);
+            popup_view->ensurePolished();
+            popup_view->updateGeometry();
+        }
+        QComboBox::showPopup();
     }
 
 protected:
@@ -82,6 +99,72 @@ protected:
 private:
     QColor arrow_color_;
     QColor disabled_arrow_color_;
+};
+
+/**
+ * @brief QCheckBox subclass that draws a crisp theme-contrasted checkmark glyph
+ *        inside QStyle::SE_CheckBoxIndicator when checked.
+ */
+class ThemedCheckBox : public QCheckBox {
+public:
+    explicit ThemedCheckBox(QWidget* parent = nullptr) : QCheckBox(parent) {}
+    explicit ThemedCheckBox(const QString& text, QWidget* parent = nullptr)
+        : QCheckBox(text, parent) {}
+
+    void setCheckColors(const QColor& check_glyph,
+                        const QColor& disabled_glyph) noexcept {
+        check_color_ = check_glyph;
+        disabled_check_color_ = disabled_glyph;
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent* event) override {
+        QCheckBox::paintEvent(event);
+
+        if (!isChecked()) {
+            return;
+        }
+
+        QStyleOptionButton opt;
+        initStyleOption(&opt);
+        QRect ind = style()->subElementRect(QStyle::SE_CheckBoxIndicator, &opt, this);
+        if (!ind.isValid() || ind.width() < 8 || ind.height() < 8) {
+            return;
+        }
+
+        const QColor glyph_color = [this]() {
+            if (isEnabled()) {
+                return check_color_.isValid()
+                           ? check_color_
+                           : palette().color(QPalette::Active, QPalette::HighlightedText);
+            }
+            return disabled_check_color_.isValid()
+                       ? disabled_check_color_
+                       : palette().color(QPalette::Disabled, QPalette::HighlightedText);
+        }();
+
+        const qreal x = static_cast<qreal>(ind.x());
+        const qreal y = static_cast<qreal>(ind.y());
+        const qreal w = static_cast<qreal>(ind.width());
+        const qreal h = static_cast<qreal>(ind.height());
+
+        QPainterPath check;
+        check.moveTo(x + 0.24 * w, y + 0.52 * h);
+        check.lineTo(x + 0.43 * w, y + 0.72 * h);
+        check.lineTo(x + 0.78 * w, y + 0.30 * h);
+
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        const QPen pen(glyph_color, 1.85, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        painter.setPen(pen);
+        painter.setBrush(Qt::NoBrush);
+        painter.drawPath(check);
+    }
+
+private:
+    QColor check_color_;
+    QColor disabled_check_color_;
 };
 
 }  // namespace wiki::ui::theme

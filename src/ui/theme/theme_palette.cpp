@@ -154,8 +154,14 @@ QWidget {
     selection-color: {{text_primary}};
 }
 
-QMainWindow {
+QMainWindow,
+QDialog {
     background-color: {{window_bg}};
+    color: {{text_primary}};
+}
+
+QDialogButtonBox {
+    background-color: transparent;
 }
 
 QSplitter::handle {
@@ -172,14 +178,14 @@ QToolBar {
     background-color: {{panel_bg}};
     border: none;
     border-bottom: 1px solid {{border}};
-    spacing: 6px;
-    padding: 6px 10px;
+    spacing: 4px;
+    padding: 5px 10px;
 }
 
 QToolBar::separator {
     background-color: {{border}};
     width: 1px;
-    margin: 5px 6px;
+    margin: 4px 6px;
 }
 
 QLineEdit {
@@ -187,7 +193,7 @@ QLineEdit {
     color: {{text_primary}};
     border: 1px solid {{border}};
     border-radius: 5px;
-    padding: 6px 10px;
+    padding: 5px 9px;
     selection-background-color: {{selection_bg}};
     selection-color: {{text_primary}};
 }
@@ -198,7 +204,6 @@ QLineEdit:hover {
 
 QLineEdit:focus {
     border: 1px solid {{accent}};
-    background-color: {{elevated_bg}};
 }
 
 QLineEdit:disabled {
@@ -216,7 +221,7 @@ QPushButton {
     color: {{text_primary}};
     border: 1px solid {{border}};
     border-radius: 5px;
-    padding: 6px 12px;
+    padding: 5px 11px;
     font-weight: 500;
 }
 
@@ -227,7 +232,7 @@ QPushButton:hover {
 
 QPushButton:pressed {
     background-color: {{selection_bg}};
-    border: 1px solid {{accent}};
+    border: 1px solid {{border_strong}};
 }
 
 QPushButton:checked {
@@ -246,6 +251,8 @@ QPushButton[accent="true"] {
     background-color: {{accent}};
     color: {{accent_text}};
     border: 1px solid {{accent}};
+    font-weight: 600;
+    padding: 5px 13px;
 }
 
 QPushButton[accent="true"]:hover {
@@ -253,9 +260,33 @@ QPushButton[accent="true"]:hover {
     border: 1px solid {{accent_hover}};
 }
 
+QPushButton[accent="true"]:pressed {
+    background-color: {{accent}};
+    border: 1px solid {{accent}};
+}
+
+QPushButton[accent="true"]:disabled {
+    background-color: {{hover_bg}};
+    color: {{text_muted}};
+    border: 1px solid {{border}};
+}
+
+QPushButton[destructive="true"] {
+    background-color: transparent;
+    color: {{text_secondary}};
+    border: 1px solid {{border}};
+}
+
+QPushButton[destructive="true"]:hover,
+QPushButton[destructive="true"]:pressed {
+    background-color: {{destructive_hover_bg}};
+    color: {{edge_path}};
+    border: 1px solid {{edge_path}};
+}
+
 QToolButton {
     background-color: transparent;
-    color: {{text_primary}};
+    color: {{text_secondary}};
     border: 1px solid transparent;
     border-radius: 5px;
     padding: 5px 8px;
@@ -263,24 +294,84 @@ QToolButton {
 
 QToolButton:hover {
     background-color: {{hover_bg}};
-    border: 1px solid {{border}};
+    color: {{text_primary}};
+    border: 1px solid transparent;
 }
 
 QToolButton:pressed {
     background-color: {{selection_bg}};
-    border: 1px solid {{accent}};
+    color: {{text_primary}};
+    border: 1px solid transparent;
 }
 
 QToolButton:checked {
     background-color: {{selection_bg}};
     color: {{text_primary}};
-    border: 1px solid {{accent}};
+    border: 1px solid {{border_strong}};
 }
 
 QToolButton:disabled {
     background-color: transparent;
     color: {{text_muted}};
     border: 1px solid transparent;
+}
+
+QToolButton[shellToggle="true"] {
+    background-color: transparent;
+    color: {{text_secondary}};
+    border: 1px solid transparent;
+    border-radius: 5px;
+    padding: 4px 7px;
+}
+
+QToolButton[shellToggle="true"]:hover {
+    background-color: {{hover_bg}};
+    color: {{text_primary}};
+    border: 1px solid transparent;
+}
+
+QToolButton[shellToggle="true"]:checked {
+    background-color: {{hover_bg}};
+    color: {{text_primary}};
+    border: 1px solid transparent;
+}
+
+QToolButton[shellToggle="true"]:checked:hover {
+    background-color: {{selection_bg}};
+    color: {{text_primary}};
+    border: 1px solid transparent;
+}
+
+QFrame[segmented="true"] {
+    background-color: {{segmented_track_bg}};
+    border: 1px solid {{border}};
+    border-radius: 6px;
+    padding: 2px;
+}
+
+QToolButton[segment="true"],
+QPushButton[segment="true"] {
+    background-color: transparent;
+    color: {{text_secondary}};
+    border: 1px solid transparent;
+    border-radius: 4px;
+    padding: 4px 10px;
+    font-weight: 500;
+}
+
+QToolButton[segment="true"]:hover,
+QPushButton[segment="true"]:hover {
+    background-color: {{hover_bg}};
+    color: {{text_primary}};
+    border: 1px solid transparent;
+}
+
+QToolButton[segment="true"]:checked,
+QPushButton[segment="true"]:checked {
+    background-color: {{elevated_bg}};
+    color: {{text_primary}};
+    border: 1px solid {{border}};
+    font-weight: 600;
 }
 
 QToolButton[accordion="true"] {
@@ -320,7 +411,7 @@ QComboBox {
     color: {{text_primary}};
     border: 1px solid {{border}};
     border-radius: 5px;
-    padding: 5px 28px 5px 10px;
+    padding: 5px 28px 5px 9px;
 }
 
 QComboBox:hover {
@@ -341,8 +432,8 @@ QComboBox::drop-down {
     subcontrol-origin: padding;
     subcontrol-position: top right;
     width: 24px;
-    border-left: 1px solid {{border}};
-    background-color: {{panel_bg}};
+    border-left: 1px solid {{subtle_divider}};
+    background-color: transparent;
     border-top-right-radius: 4px;
     border-bottom-right-radius: 4px;
 }
@@ -364,9 +455,20 @@ QComboBox QAbstractItemView {
     background-color: {{elevated_bg}};
     color: {{text_primary}};
     border: 1px solid {{border_strong}};
+    border-radius: 5px;
     selection-background-color: {{selection_bg}};
     selection-color: {{text_primary}};
     outline: 0;
+    padding: 2px;
+}
+
+QComboBox QAbstractItemView::item {
+    padding: 5px 8px;
+}
+
+QComboBox QAbstractItemView::item:selected {
+    background-color: {{selection_bg}};
+    color: {{text_primary}};
 }
 
 QCheckBox {
@@ -396,13 +498,61 @@ QCheckBox::indicator:checked {
     border: 1px solid {{accent}};
 }
 
+QCheckBox::indicator:disabled {
+    background-color: {{panel_bg}};
+    border: 1px solid {{border}};
+}
+
+QSlider {
+    background-color: transparent;
+}
+
+QSlider::groove:horizontal {
+    background-color: {{border}};
+    height: 4px;
+    border-radius: 2px;
+}
+
+QSlider::sub-page:horizontal {
+    background-color: {{accent}};
+    height: 4px;
+    border-radius: 2px;
+}
+
+QSlider::add-page:horizontal {
+    background-color: {{border}};
+    height: 4px;
+    border-radius: 2px;
+}
+
+QSlider::handle:horizontal {
+    background-color: {{elevated_bg}};
+    border: 2px solid {{accent}};
+    width: 12px;
+    height: 12px;
+    margin: -6px 0px;
+    border-radius: 8px;
+}
+
+QSlider::handle:horizontal:hover {
+    background-color: {{accent}};
+    border: 2px solid {{accent_hover}};
+}
+
+QSlider::handle:horizontal:disabled {
+    background-color: {{panel_bg}};
+    border: 2px solid {{border_strong}};
+}
+
 QListView {
     background-color: {{panel_bg}};
     color: {{text_primary}};
-    border: 1px solid {{border}};
-    border-radius: 5px;
+    border: none;
+    border-radius: 0px;
     outline: 0;
     alternate-background-color: {{window_bg}};
+    selection-background-color: {{selection_bg}};
+    selection-color: {{text_primary}};
 }
 
 QListView::item {
@@ -414,18 +564,26 @@ QListView::item:hover {
     background-color: {{hover_bg}};
 }
 
-QListView::item:selected {
+QListView::item:selected,
+QListView::item:selected:active {
     background-color: {{selection_bg}};
+    color: {{text_primary}};
+}
+
+QListView::item:selected:!active {
+    background-color: {{hover_bg}};
     color: {{text_primary}};
 }
 
 QTreeView {
     background-color: {{panel_bg}};
     color: {{text_primary}};
-    border: 1px solid {{border}};
-    border-radius: 5px;
+    border: none;
+    border-radius: 0px;
     outline: 0;
     alternate-background-color: {{window_bg}};
+    selection-background-color: {{selection_bg}};
+    selection-color: {{text_primary}};
 }
 
 QTreeView::item {
@@ -436,16 +594,22 @@ QTreeView::item:hover {
     background-color: {{hover_bg}};
 }
 
-QTreeView::item:selected {
+QTreeView::item:selected,
+QTreeView::item:selected:active {
     background-color: {{selection_bg}};
+    color: {{text_primary}};
+}
+
+QTreeView::item:selected:!active {
+    background-color: {{hover_bg}};
     color: {{text_primary}};
 }
 
 QTableView {
     background-color: {{panel_bg}};
     color: {{text_primary}};
-    border: 1px solid {{border}};
-    border-radius: 5px;
+    border: none;
+    border-radius: 0px;
     gridline-color: {{subtle_divider}};
     alternate-background-color: {{window_bg}};
     selection-background-color: {{selection_bg}};
@@ -454,36 +618,52 @@ QTableView {
 }
 
 QTableView::item {
-    padding: 4px 6px;
+    padding: 4px 8px;
 }
 
 QTableView::item:hover {
     background-color: {{hover_bg}};
 }
 
+QTableView::item:selected,
+QTableView::item:selected:active {
+    background-color: {{selection_bg}};
+    color: {{text_primary}};
+}
+
+QTableView::item:selected:!active {
+    background-color: {{hover_bg}};
+    color: {{text_primary}};
+}
+
 QTableCornerButton::section {
-    background-color: {{elevated_bg}};
+    background-color: {{panel_bg}};
     border: none;
     border-bottom: 1px solid {{border}};
-    border-right: 1px solid {{border}};
+    border-right: 1px solid {{subtle_divider}};
 }
 
 QTabWidget::pane {
-    border: 1px solid {{border}};
-    border-radius: 5px;
+    border: none;
+    border-top: 1px solid {{border}};
+    border-radius: 0px;
     background-color: {{panel_bg}};
-    top: -1px;
+    top: 0px;
+}
+
+QTabBar {
+    background-color: {{panel_bg}};
+    border: none;
 }
 
 QTabBar::tab {
-    background-color: {{window_bg}};
+    background-color: transparent;
     color: {{text_secondary}};
-    border: 1px solid {{border}};
-    border-bottom: none;
-    border-top-left-radius: 5px;
-    border-top-right-radius: 5px;
-    padding: 6px 10px;
-    margin-right: 3px;
+    border: none;
+    border-bottom: 2px solid transparent;
+    border-radius: 0px;
+    padding: 7px 12px;
+    margin-right: 2px;
 }
 
 QTabBar::tab:hover {
@@ -492,35 +672,52 @@ QTabBar::tab:hover {
 }
 
 QTabBar::tab:selected {
-    background-color: {{panel_bg}};
+    background-color: transparent;
     color: {{text_primary}};
     border-bottom: 2px solid {{accent}};
     font-weight: 600;
 }
 
+QTabBar::scroller {
+    width: 28px;
+}
+
+QTabBar QToolButton {
+    background-color: {{panel_bg}};
+    color: {{text_secondary}};
+    border: none;
+    border-radius: 0px;
+    padding: 0px;
+}
+
+QTabBar QToolButton:hover {
+    background-color: {{hover_bg}};
+    color: {{text_primary}};
+}
+
 QHeaderView::section {
-    background-color: {{elevated_bg}};
+    background-color: {{panel_bg}};
     color: {{text_secondary}};
     border: none;
     border-bottom: 1px solid {{border}};
-    border-right: 1px solid {{border}};
-    padding: 5px 6px;
+    border-right: 1px solid {{subtle_divider}};
+    padding: 5px 8px;
     font-weight: 600;
 }
 
 QTextBrowser {
     background-color: {{window_bg}};
     color: {{text_primary}};
-    border: 1px solid {{border}};
-    border-radius: 5px;
-    padding: 10px 12px;
+    border: none;
+    border-radius: 0px;
+    padding: 10px 14px;
     selection-background-color: {{selection_bg}};
     selection-color: {{text_primary}};
 }
 
 QScrollBar:vertical {
-    background-color: {{panel_bg}};
-    width: 10px;
+    background-color: transparent;
+    width: 9px;
     margin: 0px;
     border: none;
 }
@@ -546,8 +743,8 @@ QScrollBar::sub-page:vertical {
 }
 
 QScrollBar:horizontal {
-    background-color: {{panel_bg}};
-    height: 10px;
+    background-color: transparent;
+    height: 9px;
     margin: 0px;
     border: none;
 }
@@ -608,10 +805,44 @@ QFrame[card="true"] {
     border-radius: 6px;
 }
 
+QFrame[hud="true"] {
+    background-color: {{hud_bg}};
+    border: 1px solid {{border_strong}};
+    border-radius: 7px;
+}
+
+QFrame[hud="true"] QLabel {
+    background-color: transparent;
+}
+
 QFrame[frameShape="4"],
 QFrame[frameShape="5"] {
     background-color: {{border}};
     color: {{border}};
+}
+
+QMenu {
+    background-color: {{elevated_bg}};
+    color: {{text_primary}};
+    border: 1px solid {{border_strong}};
+    border-radius: 6px;
+    padding: 4px;
+}
+
+QMenu::item {
+    padding: 6px 12px;
+    border-radius: 4px;
+}
+
+QMenu::item:selected {
+    background-color: {{selection_bg}};
+    color: {{text_primary}};
+}
+
+QMenu::separator {
+    height: 1px;
+    background-color: {{border}};
+    margin: 4px 8px;
 }
 
 QStatusBar {
@@ -639,17 +870,22 @@ constexpr std::string_view kReaderCssTemplate = R"css(
 body {
     font-family: "{{prose_font}}", "Segoe UI", sans-serif;
     font-size: {{body_font_px}};
-    line-height: 1.58;
+    line-height: 1.65;
     color: {{text_primary}};
     background-color: {{window_bg}};
-    margin: 14px 18px;
+    margin: 18px 22px;
+}
+
+.article-wrap {
+    max-width: 720px;
+    margin: 0px auto;
 }
 
 h1, h2, h3, h4 {
     font-family: "{{prose_font}}", "Segoe UI", sans-serif;
     color: {{text_primary}};
     font-weight: 600;
-    margin-top: 1.25em;
+    margin-top: 1.35em;
     margin-bottom: 0.45em;
 }
 
@@ -661,23 +897,23 @@ h1 {
 }
 
 h2 {
-    font-size: 1.28em;
+    font-size: 1.26em;
     border-bottom: 1px solid {{border}};
-    padding-bottom: 0.2em;
+    padding-bottom: 0.18em;
 }
 
 h3 {
-    font-size: 1.12em;
+    font-size: 1.10em;
 }
 
 h4 {
-    font-size: 1.02em;
+    font-size: 1.00em;
     color: {{text_secondary}};
 }
 
 p {
     margin-top: 0.45em;
-    margin-bottom: 0.85em;
+    margin-bottom: 0.90em;
 }
 
 a {
@@ -695,11 +931,30 @@ a.redlink,
     color: {{text_muted}};
 }
 
+.infobox-toggle {
+    display: inline-block;
+    color: {{text_secondary}};
+    font-size: 0.90em;
+    font-weight: 500;
+    text-decoration: none;
+    margin: 4px 0px 10px 0px;
+    padding: 2px 0px;
+    border-bottom: 1px solid {{border_strong}};
+}
+
+.infobox-toggle:hover {
+    color: {{accent}};
+    border-bottom: 1px solid {{accent}};
+    text-decoration: none;
+}
+
 table.infobox {
     background-color: {{reader_infobox_bg}};
-    border: 1px solid {{border}};
+    border: none;
+    border-top: 1px solid {{border}};
+    border-bottom: 1px solid {{border}};
     border-collapse: collapse;
-    margin: 0px 0px 14px 0px;
+    margin: 8px 0px 16px 0px;
     padding: 0px;
     font-size: {{infobox_font_px}};
     width: 100%;
@@ -707,14 +962,15 @@ table.infobox {
 
 table.infobox th,
 table.infobox td {
-    border: 1px solid {{border}};
-    padding: 4px 8px;
+    border: none;
+    border-bottom: 1px solid {{border}};
+    padding: 6px 10px;
     vertical-align: top;
     text-align: left;
 }
 
 table.infobox th {
-    background-color: {{elevated_bg}};
+    background-color: transparent;
     color: {{text_secondary}};
     font-weight: 600;
     width: 34%;
@@ -722,15 +978,18 @@ table.infobox th {
 
 table.wikitable {
     background-color: {{panel_bg}};
-    border: 1px solid {{border}};
+    border: none;
+    border-top: 1px solid {{border}};
+    border-bottom: 1px solid {{border}};
     border-collapse: collapse;
-    margin: 12px 0px;
+    margin: 14px 0px;
     font-size: {{wikitable_font_px}};
 }
 
 table.wikitable th,
 table.wikitable td {
-    border: 1px solid {{border}};
+    border: none;
+    border-bottom: 1px solid {{border}};
     padding: 6px 10px;
     text-align: left;
 }
@@ -745,7 +1004,7 @@ blockquote {
     border-left: 3px solid {{accent}};
     background-color: {{panel_bg}};
     color: {{text_secondary}};
-    margin: 12px 0px;
+    margin: 14px 0px;
     padding: 8px 14px;
 }
 
@@ -766,24 +1025,24 @@ pre {
     border: 1px solid {{border}};
     border-radius: 5px;
     padding: 10px 12px;
-    margin: 10px 0px;
+    margin: 12px 0px;
     white-space: pre-wrap;
 }
 
 ul, ol {
-    margin-top: 0.35em;
-    margin-bottom: 0.85em;
+    margin-top: 0.40em;
+    margin-bottom: 0.90em;
     padding-left: 24px;
 }
 
 li {
-    margin-bottom: 0.25em;
+    margin-bottom: 0.30em;
 }
 
 hr {
     border: none;
     border-top: 1px solid {{border}};
-    margin: 16px 0px;
+    margin: 18px 0px;
 }
 )css";
 
@@ -794,60 +1053,60 @@ ThemePalette ThemePalette::obsidianDark() {
     p.name = QStringLiteral("Obsidian Dark");
     p.is_dark = true;
 
-    p.window_bg = QColor("#0D1117");
-    p.panel_bg = QColor("#161B22");
-    p.elevated_bg = QColor("#1C2128");
-    p.input_bg = QColor("#0D1117");
-    p.hover_bg = QColor("#21262D");
-    p.border = QColor("#30363D");
-    p.border_strong = QColor("#484F58");
+    p.window_bg = QColor("#141518");
+    p.panel_bg = QColor("#191B1F");
+    p.elevated_bg = QColor("#22252A");
+    p.input_bg = QColor("#111215");
+    p.hover_bg = QColor("#282C33");
+    p.border = QColor("#2A2D34");
+    p.border_strong = QColor("#3D424D");
 
-    p.text_primary = QColor("#E6EDF3");
-    p.text_secondary = QColor("#8B949E");
-    p.text_muted = QColor("#6E7681");
+    p.text_primary = QColor("#EAECEF");
+    p.text_secondary = QColor("#A3A8B2");
+    p.text_muted = QColor("#6E7480");
 
-    p.accent = QColor("#58A6FF");
-    p.accent_hover = QColor("#79C0FF");
-    p.selection_bg = QColor("#1F3A5F");
-    p.badge_bg = QColor("#21262D");
-    p.reader_infobox_bg = QColor("#161B22");
-    p.reader_code_bg = QColor("#1B2028");
-    p.reader_redlink = QColor("#F85149");
+    p.accent = QColor("#C98A4B");
+    p.accent_hover = QColor("#D89C5F");
+    p.selection_bg = QColor("#352B21");
+    p.badge_bg = QColor("#23262C");
+    p.reader_infobox_bg = QColor("#17191D");
+    p.reader_code_bg = QColor("#1C1E23");
+    p.reader_redlink = QColor("#C76A63");
 
-    p.canvas_bg = QColor("#090C10");
-    p.node_default = QColor("#7D8590");
-    p.node_selected = QColor("#F0F6FC");
-    p.node_hover = QColor("#A5D6FF");
-    p.edge_outgoing = QColor("#58A6FF");
-    p.edge_incoming = QColor("#3FB950");
-    p.edge_mutual = QColor("#D29922");
-    p.edge_path = QColor("#F85149");
-    p.edge_race = QColor("#39C5CF");
+    p.canvas_bg = QColor("#0E0F11");
+    p.node_default = QColor("#7A808C");
+    p.node_selected = QColor("#F5F3EE");
+    p.node_hover = QColor("#E2AE73");
+    p.edge_outgoing = QColor("#6C9BC4");
+    p.edge_incoming = QColor("#6BA883");
+    p.edge_mutual = QColor("#C98A4B");
+    p.edge_path = QColor("#CC6B61");
+    p.edge_race = QColor("#67ACA9");
 
     p.category_colors = {{
-        QColor("#6E7681"),  // Uncategorized
-        QColor("#3FB950"),  // Geography & Places
-        QColor("#58A6FF"),  // People & Biography
-        QColor("#39C5CF"),  // Science & Nature
-        QColor("#D29922"),  // History
-        QColor("#BC8CFF"),  // Arts & Literature
-        QColor("#F778BA"),  // Music
-        QColor("#FF9B50"),  // Sports & Games
-        QColor("#F85149"),  // Society & Politics
-        QColor("#79C0FF"),  // Technology & Computing
-        QColor("#56D364"),  // Mathematics & Logic
-        QColor("#E3B341"),  // Philosophy & Religion
-        QColor("#A5A2FF"),  // Culture & Everyday Life
+        QColor("#6C727E"),  // Uncategorized
+        QColor("#6BA37E"),  // Geography & Places
+        QColor("#6A96BE"),  // People & Biography
+        QColor("#5FA3A0"),  // Science & Nature
+        QColor("#C99252"),  // History
+        QColor("#9D7EB8"),  // Arts & Literature
+        QColor("#BA758F"),  // Music
+        QColor("#C7805A"),  // Sports & Games
+        QColor("#C26B68"),  // Society & Politics
+        QColor("#768FC2"),  // Technology & Computing
+        QColor("#7CA86B"),  // Mathematics & Logic
+        QColor("#B59B5E"),  // Philosophy & Religion
+        QColor("#8F82B8"),  // Culture & Everyday Life
     }};
 
     p.structural_colors = {{
-        QColor("#58A6FF"),  // Normal
-        QColor("#D29922"),  // Orphan
-        QColor("#F85149"),  // DeadEnd
-        QColor("#6E7681"),  // DeadEndOrphan
-        QColor("#BC8CFF"),  // OrphanGroup
-        QColor("#FF9B50"),  // DisguisedDeadEnd
-        QColor("#A371F7"),  // DisguisedDeadEndOrphan
+        QColor("#6A96BE"),  // Normal
+        QColor("#C99252"),  // Orphan
+        QColor("#C26B68"),  // DeadEnd
+        QColor("#565B66"),  // DeadEndOrphan
+        QColor("#9D7EB8"),  // OrphanGroup
+        QColor("#C7805A"),  // DisguisedDeadEnd
+        QColor("#7E7299"),  // DisguisedDeadEndOrphan
     }};
 
     return p;
@@ -858,60 +1117,60 @@ ThemePalette ThemePalette::crispDaylight() {
     p.name = QStringLiteral("Crisp Daylight");
     p.is_dark = false;
 
-    p.window_bg = QColor("#FFFFFF");
-    p.panel_bg = QColor("#F6F8FA");
+    p.window_bg = QColor("#FAF9F6");
+    p.panel_bg = QColor("#F0EFEA");
     p.elevated_bg = QColor("#FFFFFF");
     p.input_bg = QColor("#FFFFFF");
-    p.hover_bg = QColor("#EAEFF4");
-    p.border = QColor("#D0D7DE");
-    p.border_strong = QColor("#AFB8C1");
+    p.hover_bg = QColor("#E6E4DD");
+    p.border = QColor("#DCD9D0");
+    p.border_strong = QColor("#BEB9AD");
 
-    p.text_primary = QColor("#1F2328");
-    p.text_secondary = QColor("#59636E");
-    p.text_muted = QColor("#6E7781");
+    p.text_primary = QColor("#1C1E21");
+    p.text_secondary = QColor("#525760");
+    p.text_muted = QColor("#7C828C");
 
-    p.accent = QColor("#0969DA");
-    p.accent_hover = QColor("#0550AE");
-    p.selection_bg = QColor("#DDF4FF");
-    p.badge_bg = QColor("#EFF2F5");
-    p.reader_infobox_bg = QColor("#F6F8FA");
-    p.reader_code_bg = QColor("#EFF2F5");
-    p.reader_redlink = QColor("#CF222E");
+    p.accent = QColor("#24598F");
+    p.accent_hover = QColor("#1B4570");
+    p.selection_bg = QColor("#D8E4F0");
+    p.badge_bg = QColor("#E8E6DF");
+    p.reader_infobox_bg = QColor("#F2F0EA");
+    p.reader_code_bg = QColor("#ECEAE3");
+    p.reader_redlink = QColor("#A93D3B");
 
-    p.canvas_bg = QColor("#F8F9FB");
-    p.node_default = QColor("#656D76");
-    p.node_selected = QColor("#1F2328");
-    p.node_hover = QColor("#0969DA");
-    p.edge_outgoing = QColor("#0969DA");
-    p.edge_incoming = QColor("#1A7F37");
-    p.edge_mutual = QColor("#9A6700");
-    p.edge_path = QColor("#CF222E");
-    p.edge_race = QColor("#0E7C86");
+    p.canvas_bg = QColor("#F5F4F0");
+    p.node_default = QColor("#696E78");
+    p.node_selected = QColor("#16181C");
+    p.node_hover = QColor("#24598F");
+    p.edge_outgoing = QColor("#24598F");
+    p.edge_incoming = QColor("#2B7053");
+    p.edge_mutual = QColor("#9C661F");
+    p.edge_path = QColor("#AD3A38");
+    p.edge_race = QColor("#1D7378");
 
     p.category_colors = {{
-        QColor("#6E7781"),  // Uncategorized
-        QColor("#1A7F37"),  // Geography & Places
-        QColor("#0969DA"),  // People & Biography
-        QColor("#0E7C86"),  // Science & Nature
-        QColor("#9A6700"),  // History
-        QColor("#8250DF"),  // Arts & Literature
-        QColor("#BF3989"),  // Music
-        QColor("#BC4C00"),  // Sports & Games
-        QColor("#CF222E"),  // Society & Politics
-        QColor("#0550AE"),  // Technology & Computing
-        QColor("#116329"),  // Mathematics & Logic
-        QColor("#7D4E00"),  // Philosophy & Religion
-        QColor("#5B4BBD"),  // Culture & Everyday Life
+        QColor("#868A92"),  // Uncategorized
+        QColor("#2E7A56"),  // Geography & Places
+        QColor("#2B6299"),  // People & Biography
+        QColor("#25777D"),  // Science & Nature
+        QColor("#A66D24"),  // History
+        QColor("#6C4E99"),  // Arts & Literature
+        QColor("#A14266"),  // Music
+        QColor("#B5582B"),  // Sports & Games
+        QColor("#AA3B3E"),  // Society & Politics
+        QColor("#3B5F9E"),  // Technology & Computing
+        QColor("#4A7A32"),  // Mathematics & Logic
+        QColor("#8A6C26"),  // Philosophy & Religion
+        QColor("#5A5499"),  // Culture & Everyday Life
     }};
 
     p.structural_colors = {{
-        QColor("#0969DA"),  // Normal
-        QColor("#9A6700"),  // Orphan
-        QColor("#CF222E"),  // DeadEnd
-        QColor("#6E7781"),  // DeadEndOrphan
-        QColor("#8250DF"),  // OrphanGroup
-        QColor("#BC4C00"),  // DisguisedDeadEnd
-        QColor("#6639BA"),  // DisguisedDeadEndOrphan
+        QColor("#2B6299"),  // Normal
+        QColor("#A66D24"),  // Orphan
+        QColor("#AA3B3E"),  // DeadEnd
+        QColor("#A3A6AD"),  // DeadEndOrphan
+        QColor("#6C4E99"),  // OrphanGroup
+        QColor("#B5582B"),  // DisguisedDeadEnd
+        QColor("#7D6E94"),  // DisguisedDeadEndOrphan
     }};
 
     return p;
@@ -922,60 +1181,60 @@ ThemePalette ThemePalette::midnightSlate() {
     p.name = QStringLiteral("Midnight Slate");
     p.is_dark = true;
 
-    p.window_bg = QColor("#1A1B26");
-    p.panel_bg = QColor("#16161E");
-    p.elevated_bg = QColor("#24283B");
-    p.input_bg = QColor("#16161E");
-    p.hover_bg = QColor("#292E42");
-    p.border = QColor("#292E42");
-    p.border_strong = QColor("#3B4261");
+    p.window_bg = QColor("#111620");
+    p.panel_bg = QColor("#161C28");
+    p.elevated_bg = QColor("#1E2636");
+    p.input_bg = QColor("#0E131C");
+    p.hover_bg = QColor("#242D3F");
+    p.border = QColor("#263144");
+    p.border_strong = QColor("#36455E");
 
-    p.text_primary = QColor("#C0CAF5");
-    p.text_secondary = QColor("#7982A9");
-    p.text_muted = QColor("#565F89");
+    p.text_primary = QColor("#E2E7F0");
+    p.text_secondary = QColor("#9AA5B8");
+    p.text_muted = QColor("#65728A");
 
-    p.accent = QColor("#7AA2F7");
-    p.accent_hover = QColor("#89B4FA");
-    p.selection_bg = QColor("#283457");
-    p.badge_bg = QColor("#24283B");
-    p.reader_infobox_bg = QColor("#16161E");
-    p.reader_code_bg = QColor("#1F2335");
-    p.reader_redlink = QColor("#F7768E");
+    p.accent = QColor("#6EA4D8");
+    p.accent_hover = QColor("#84B5E3");
+    p.selection_bg = QColor("#20324B");
+    p.badge_bg = QColor("#1D2535");
+    p.reader_infobox_bg = QColor("#141A25");
+    p.reader_code_bg = QColor("#19202E");
+    p.reader_redlink = QColor("#C96D79");
 
-    p.canvas_bg = QColor("#11121A");
-    p.node_default = QColor("#7982A9");
-    p.node_selected = QColor("#ECEFF4");
-    p.node_hover = QColor("#7DCFFF");
-    p.edge_outgoing = QColor("#7AA2F7");
-    p.edge_incoming = QColor("#73DACA");
-    p.edge_mutual = QColor("#E0AF68");
-    p.edge_path = QColor("#F7768E");
-    p.edge_race = QColor("#2AC3DE");
+    p.canvas_bg = QColor("#0C1017");
+    p.node_default = QColor("#728099");
+    p.node_selected = QColor("#F2F5FA");
+    p.node_hover = QColor("#8AC4F2");
+    p.edge_outgoing = QColor("#6EA4D8");
+    p.edge_incoming = QColor("#68AD9B");
+    p.edge_mutual = QColor("#CCA062");
+    p.edge_path = QColor("#CC6A75");
+    p.edge_race = QColor("#67B4C9");
 
     p.category_colors = {{
-        QColor("#565F89"),  // Uncategorized
-        QColor("#9ECE6A"),  // Geography & Places
-        QColor("#7AA2F7"),  // People & Biography
-        QColor("#73DACA"),  // Science & Nature
-        QColor("#E0AF68"),  // History
-        QColor("#BB9AF7"),  // Arts & Literature
-        QColor("#F7768E"),  // Music
-        QColor("#FF9E64"),  // Sports & Games
-        QColor("#DB4B4B"),  // Society & Politics
-        QColor("#7DCFFF"),  // Technology & Computing
-        QColor("#2AC3DE"),  // Mathematics & Logic
-        QColor("#FFC777"),  // Philosophy & Religion
-        QColor("#9D7CD8"),  // Culture & Everyday Life
+        QColor("#647087"),  // Uncategorized
+        QColor("#6BA88C"),  // Geography & Places
+        QColor("#6EA4D8"),  // People & Biography
+        QColor("#62AEAF"),  // Science & Nature
+        QColor("#CFA263"),  // History
+        QColor("#9D86C9"),  // Arts & Literature
+        QColor("#C27A9A"),  // Music
+        QColor("#CA8462"),  // Sports & Games
+        QColor("#C76B75"),  // Society & Politics
+        QColor("#7E97D4"),  // Technology & Computing
+        QColor("#7AAD7A"),  // Mathematics & Logic
+        QColor("#BA9B62"),  // Philosophy & Religion
+        QColor("#8E86C2"),  // Culture & Everyday Life
     }};
 
     p.structural_colors = {{
-        QColor("#7AA2F7"),  // Normal
-        QColor("#E0AF68"),  // Orphan
-        QColor("#F7768E"),  // DeadEnd
-        QColor("#565F89"),  // DeadEndOrphan
-        QColor("#BB9AF7"),  // OrphanGroup
-        QColor("#FF9E64"),  // DisguisedDeadEnd
-        QColor("#9D7CD8"),  // DisguisedDeadEndOrphan
+        QColor("#6EA4D8"),  // Normal
+        QColor("#CFA263"),  // Orphan
+        QColor("#C76B75"),  // DeadEnd
+        QColor("#4E5A70"),  // DeadEndOrphan
+        QColor("#9D86C9"),  // OrphanGroup
+        QColor("#CA8462"),  // DisguisedDeadEnd
+        QColor("#7C749E"),  // DisguisedDeadEndOrphan
     }};
 
     return p;
@@ -986,60 +1245,60 @@ ThemePalette ThemePalette::nordPolar() {
     p.name = QStringLiteral("Nord Polar");
     p.is_dark = true;
 
-    p.window_bg = QColor("#2E3440");
-    p.panel_bg = QColor("#242933");
-    p.elevated_bg = QColor("#3B4252");
-    p.input_bg = QColor("#242933");
-    p.hover_bg = QColor("#3B4252");
-    p.border = QColor("#434C5E");
-    p.border_strong = QColor("#4C566A");
+    p.window_bg = QColor("#232830");
+    p.panel_bg = QColor("#282E38");
+    p.elevated_bg = QColor("#323946");
+    p.input_bg = QColor("#1F242B");
+    p.hover_bg = QColor("#363E4B");
+    p.border = QColor("#3B4352");
+    p.border_strong = QColor("#4B5568");
 
-    p.text_primary = QColor("#ECEFF4");
-    p.text_secondary = QColor("#D8DEE9");
-    p.text_muted = QColor("#7B88A1");
+    p.text_primary = QColor("#E6EAF0");
+    p.text_secondary = QColor("#A8B2C2");
+    p.text_muted = QColor("#747F91");
 
-    p.accent = QColor("#88C0D0");
-    p.accent_hover = QColor("#8FBCBB");
-    p.selection_bg = QColor("#3B4D63");
-    p.badge_bg = QColor("#3B4252");
-    p.reader_infobox_bg = QColor("#242933");
-    p.reader_code_bg = QColor("#292E39");
-    p.reader_redlink = QColor("#BF616A");
+    p.accent = QColor("#7CB4BE");
+    p.accent_hover = QColor("#90C3CC");
+    p.selection_bg = QColor("#2D3F49");
+    p.badge_bg = QColor("#303744");
+    p.reader_infobox_bg = QColor("#262C35");
+    p.reader_code_bg = QColor("#2C323D");
+    p.reader_redlink = QColor("#C07078");
 
-    p.canvas_bg = QColor("#1E222A");
-    p.node_default = QColor("#8895AA");
-    p.node_selected = QColor("#ECEFF4");
-    p.node_hover = QColor("#8FBCBB");
-    p.edge_outgoing = QColor("#88C0D0");
-    p.edge_incoming = QColor("#A3BE8C");
-    p.edge_mutual = QColor("#EBCB8B");
-    p.edge_path = QColor("#BF616A");
-    p.edge_race = QColor("#81A1C1");
+    p.canvas_bg = QColor("#1C2026");
+    p.node_default = QColor("#7E899B");
+    p.node_selected = QColor("#F2F4F7");
+    p.node_hover = QColor("#96CBD3");
+    p.edge_outgoing = QColor("#7CB4BE");
+    p.edge_incoming = QColor("#8DB089");
+    p.edge_mutual = QColor("#D4B475");
+    p.edge_path = QColor("#BF6B72");
+    p.edge_race = QColor("#7CA0C2");
 
     p.category_colors = {{
-        QColor("#6C7A94"),  // Uncategorized
-        QColor("#A3BE8C"),  // Geography & Places
-        QColor("#88C0D0"),  // People & Biography
-        QColor("#8FBCBB"),  // Science & Nature
-        QColor("#EBCB8B"),  // History
-        QColor("#B48EAD"),  // Arts & Literature
-        QColor("#D0879F"),  // Music
-        QColor("#D08770"),  // Sports & Games
-        QColor("#BF616A"),  // Society & Politics
-        QColor("#81A1C1"),  // Technology & Computing
-        QColor("#7CA998"),  // Mathematics & Logic
-        QColor("#DFB87A"),  // Philosophy & Religion
-        QColor("#9E8FB2"),  // Culture & Everyday Life
+        QColor("#6E7889"),  // Uncategorized
+        QColor("#8AAE87"),  // Geography & Places
+        QColor("#7FA1C2"),  // People & Biography
+        QColor("#7CB4BE"),  // Science & Nature
+        QColor("#D1B173"),  // History
+        QColor("#A38AA8"),  // Arts & Literature
+        QColor("#BD8093"),  // Music
+        QColor("#C78A6E"),  // Sports & Games
+        QColor("#BF6B72"),  // Society & Politics
+        QColor("#8296BC"),  // Technology & Computing
+        QColor("#7CA694"),  // Mathematics & Logic
+        QColor("#BD9F6E"),  // Philosophy & Religion
+        QColor("#928CAD"),  // Culture & Everyday Life
     }};
 
     p.structural_colors = {{
-        QColor("#88C0D0"),  // Normal
-        QColor("#EBCB8B"),  // Orphan
-        QColor("#BF616A"),  // DeadEnd
-        QColor("#6C7A94"),  // DeadEndOrphan
-        QColor("#B48EAD"),  // OrphanGroup
-        QColor("#D08770"),  // DisguisedDeadEnd
-        QColor("#81A1C1"),  // DisguisedDeadEndOrphan
+        QColor("#7CB4BE"),  // Normal
+        QColor("#D1B173"),  // Orphan
+        QColor("#BF6B72"),  // DeadEnd
+        QColor("#5C6575"),  // DeadEndOrphan
+        QColor("#A38AA8"),  // OrphanGroup
+        QColor("#C78A6E"),  // DisguisedDeadEnd
+        QColor("#847D9C"),  // DisguisedDeadEndOrphan
     }};
 
     return p;
@@ -1050,60 +1309,60 @@ ThemePalette ThemePalette::gruvboxEspresso() {
     p.name = QStringLiteral("Gruvbox Espresso");
     p.is_dark = true;
 
-    p.window_bg = QColor("#1D2021");
-    p.panel_bg = QColor("#282828");
-    p.elevated_bg = QColor("#32302F");
-    p.input_bg = QColor("#1D2021");
-    p.hover_bg = QColor("#3C3836");
-    p.border = QColor("#3C3836");
-    p.border_strong = QColor("#504945");
+    p.window_bg = QColor("#1C1916");
+    p.panel_bg = QColor("#24201C");
+    p.elevated_bg = QColor("#2E2924");
+    p.input_bg = QColor("#181512");
+    p.hover_bg = QColor("#36302A");
+    p.border = QColor("#3D362F");
+    p.border_strong = QColor("#52493F");
 
-    p.text_primary = QColor("#EBDBB2");
-    p.text_secondary = QColor("#BDAE93");
-    p.text_muted = QColor("#928374");
+    p.text_primary = QColor("#EADCC6");
+    p.text_secondary = QColor("#B8AA95");
+    p.text_muted = QColor("#827566");
 
-    p.accent = QColor("#83A598");
-    p.accent_hover = QColor("#8EC07C");
-    p.selection_bg = QColor("#3C4C47");
-    p.badge_bg = QColor("#32302F");
-    p.reader_infobox_bg = QColor("#282828");
-    p.reader_code_bg = QColor("#242424");
-    p.reader_redlink = QColor("#FB4934");
+    p.accent = QColor("#D08752");
+    p.accent_hover = QColor("#DD9B6A");
+    p.selection_bg = QColor("#443225");
+    p.badge_bg = QColor("#2F2A24");
+    p.reader_infobox_bg = QColor("#211D19");
+    p.reader_code_bg = QColor("#28231F");
+    p.reader_redlink = QColor("#C9685D");
 
-    p.canvas_bg = QColor("#141617");
-    p.node_default = QColor("#928374");
-    p.node_selected = QColor("#FBF1C7");
-    p.node_hover = QColor("#8EC07C");
-    p.edge_outgoing = QColor("#83A598");
-    p.edge_incoming = QColor("#B8BB26");
-    p.edge_mutual = QColor("#FABD2F");
-    p.edge_path = QColor("#FB4934");
-    p.edge_race = QColor("#8EC07C");
+    p.canvas_bg = QColor("#151311");
+    p.node_default = QColor("#8E8070");
+    p.node_selected = QColor("#F7EEDF");
+    p.node_hover = QColor("#E2AA73");
+    p.edge_outgoing = QColor("#7FA198");
+    p.edge_incoming = QColor("#9AA86B");
+    p.edge_mutual = QColor("#D9A757");
+    p.edge_path = QColor("#C7675C");
+    p.edge_race = QColor("#D08752");
 
     p.category_colors = {{
-        QColor("#928374"),  // Uncategorized
-        QColor("#B8BB26"),  // Geography & Places
-        QColor("#83A598"),  // People & Biography
-        QColor("#8EC07C"),  // Science & Nature
-        QColor("#FABD2F"),  // History
-        QColor("#D3869B"),  // Arts & Literature
-        QColor("#E394B1"),  // Music
-        QColor("#FE8019"),  // Sports & Games
-        QColor("#FB4934"),  // Society & Politics
-        QColor("#7FA2AC"),  // Technology & Computing
-        QColor("#98971A"),  // Mathematics & Logic
-        QColor("#D79921"),  // Philosophy & Religion
-        QColor("#B16286"),  // Culture & Everyday Life
+        QColor("#7D7164"),  // Uncategorized
+        QColor("#95A668"),  // Geography & Places
+        QColor("#7C9EA1"),  // People & Biography
+        QColor("#7CA894"),  // Science & Nature
+        QColor("#D6A656"),  // History
+        QColor("#B5849A"),  // Arts & Literature
+        QColor("#C47B89"),  // Music
+        QColor("#D08752"),  // Sports & Games
+        QColor("#C7665B"),  // Society & Politics
+        QColor("#7E8FA6"),  // Technology & Computing
+        QColor("#8AA15E"),  // Mathematics & Logic
+        QColor("#C29755"),  // Philosophy & Religion
+        QColor("#A37E9C"),  // Culture & Everyday Life
     }};
 
     p.structural_colors = {{
-        QColor("#83A598"),  // Normal
-        QColor("#FABD2F"),  // Orphan
-        QColor("#FB4934"),  // DeadEnd
-        QColor("#928374"),  // DeadEndOrphan
-        QColor("#D3869B"),  // OrphanGroup
-        QColor("#FE8019"),  // DisguisedDeadEnd
-        QColor("#B16286"),  // DisguisedDeadEndOrphan
+        QColor("#7C9EA1"),  // Normal
+        QColor("#D6A656"),  // Orphan
+        QColor("#C7665B"),  // DeadEnd
+        QColor("#695F54"),  // DeadEndOrphan
+        QColor("#B5849A"),  // OrphanGroup
+        QColor("#D08752"),  // DisguisedDeadEnd
+        QColor("#8F7586"),  // DisguisedDeadEndOrphan
     }};
 
     return p;
@@ -1114,60 +1373,60 @@ ThemePalette ThemePalette::monokaiCarbon() {
     p.name = QStringLiteral("Monokai Carbon");
     p.is_dark = true;
 
-    p.window_bg = QColor("#1E1F1C");
-    p.panel_bg = QColor("#272822");
-    p.elevated_bg = QColor("#33342C");
-    p.input_bg = QColor("#1E1F1C");
-    p.hover_bg = QColor("#3E3D32");
-    p.border = QColor("#3E3D32");
-    p.border_strong = QColor("#575648");
+    p.window_bg = QColor("#1B1C19");
+    p.panel_bg = QColor("#222420");
+    p.elevated_bg = QColor("#2B2D28");
+    p.input_bg = QColor("#171815");
+    p.hover_bg = QColor("#32352E");
+    p.border = QColor("#373A33");
+    p.border_strong = QColor("#4B4F45");
 
-    p.text_primary = QColor("#F8F8F2");
-    p.text_secondary = QColor("#A6A596");
-    p.text_muted = QColor("#75715E");
+    p.text_primary = QColor("#EFEFE9");
+    p.text_secondary = QColor("#A9ABA0");
+    p.text_muted = QColor("#73766B");
 
-    p.accent = QColor("#66D9EF");
-    p.accent_hover = QColor("#82E3F5");
-    p.selection_bg = QColor("#2B4852");
-    p.badge_bg = QColor("#33342C");
-    p.reader_infobox_bg = QColor("#272822");
-    p.reader_code_bg = QColor("#22231E");
-    p.reader_redlink = QColor("#F92672");
+    p.accent = QColor("#89B87A");
+    p.accent_hover = QColor("#9CC68E");
+    p.selection_bg = QColor("#2E3B2B");
+    p.badge_bg = QColor("#2B2E28");
+    p.reader_infobox_bg = QColor("#1F211D");
+    p.reader_code_bg = QColor("#262823");
+    p.reader_redlink = QColor("#CC6D7E");
 
-    p.canvas_bg = QColor("#161714");
-    p.node_default = QColor("#8A8879");
-    p.node_selected = QColor("#F8F8F2");
-    p.node_hover = QColor("#66D9EF");
-    p.edge_outgoing = QColor("#66D9EF");
-    p.edge_incoming = QColor("#A6E22E");
-    p.edge_mutual = QColor("#E6DB74");
-    p.edge_path = QColor("#F92672");
-    p.edge_race = QColor("#AE81FF");
+    p.canvas_bg = QColor("#141513");
+    p.node_default = QColor("#82857A");
+    p.node_selected = QColor("#F7F7F2");
+    p.node_hover = QColor("#A9CF9C");
+    p.edge_outgoing = QColor("#77ACB5");
+    p.edge_incoming = QColor("#89B87A");
+    p.edge_mutual = QColor("#CFB46B");
+    p.edge_path = QColor("#CC6B7B");
+    p.edge_race = QColor("#9B8CC2");
 
     p.category_colors = {{
-        QColor("#75715E"),  // Uncategorized
-        QColor("#A6E22E"),  // Geography & Places
-        QColor("#66D9EF"),  // People & Biography
-        QColor("#5AD4B4"),  // Science & Nature
-        QColor("#E6DB74"),  // History
-        QColor("#AE81FF"),  // Arts & Literature
-        QColor("#F92672"),  // Music
-        QColor("#FD971F"),  // Sports & Games
-        QColor("#FF6188"),  // Society & Politics
-        QColor("#78DCE8"),  // Technology & Computing
-        QColor("#A9DC76"),  // Mathematics & Logic
-        QColor("#FFD866"),  // Philosophy & Religion
-        QColor("#AB9DF2"),  // Culture & Everyday Life
+        QColor("#72756A"),  // Uncategorized
+        QColor("#89B87A"),  // Geography & Places
+        QColor("#77A5BA"),  // People & Biography
+        QColor("#6CB0A4"),  // Science & Nature
+        QColor("#CCB16A"),  // History
+        QColor("#9D8AC2"),  // Arts & Literature
+        QColor("#C4798D"),  // Music
+        QColor("#CC8E60"),  // Sports & Games
+        QColor("#C76A79"),  // Society & Politics
+        QColor("#7E97BA"),  // Technology & Computing
+        QColor("#96B56E"),  // Mathematics & Logic
+        QColor("#BCA166"),  // Philosophy & Religion
+        QColor("#8F88B8"),  // Culture & Everyday Life
     }};
 
     p.structural_colors = {{
-        QColor("#66D9EF"),  // Normal
-        QColor("#E6DB74"),  // Orphan
-        QColor("#F92672"),  // DeadEnd
-        QColor("#75715E"),  // DeadEndOrphan
-        QColor("#AE81FF"),  // OrphanGroup
-        QColor("#FD971F"),  // DisguisedDeadEnd
-        QColor("#AB9DF2"),  // DisguisedDeadEndOrphan
+        QColor("#77A5BA"),  // Normal
+        QColor("#CCB16A"),  // Orphan
+        QColor("#C76A79"),  // DeadEnd
+        QColor("#5E6157"),  // DeadEndOrphan
+        QColor("#9D8AC2"),  // OrphanGroup
+        QColor("#CC8E60"),  // DisguisedDeadEnd
+        QColor("#847A99"),  // DisguisedDeadEndOrphan
     }};
 
     return p;
@@ -1178,60 +1437,60 @@ ThemePalette ThemePalette::solarizedPaper() {
     p.name = QStringLiteral("Solarized Paper");
     p.is_dark = false;
 
-    p.window_bg = QColor("#FDF6E3");
-    p.panel_bg = QColor("#EEE8D5");
-    p.elevated_bg = QColor("#F5EFDC");
-    p.input_bg = QColor("#FDF6E3");
-    p.hover_bg = QColor("#E5DEC9");
-    p.border = QColor("#D3CBB8");
-    p.border_strong = QColor("#B5AE99");
+    p.window_bg = QColor("#F8F2E2");
+    p.panel_bg = QColor("#EDE5CE");
+    p.elevated_bg = QColor("#FBF7EC");
+    p.input_bg = QColor("#FBF7EC");
+    p.hover_bg = QColor("#E4DABF");
+    p.border = QColor("#D6CCB3");
+    p.border_strong = QColor("#B9AE92");
 
-    p.text_primary = QColor("#073642");
-    p.text_secondary = QColor("#586E75");
-    p.text_muted = QColor("#657B83");
+    p.text_primary = QColor("#1B353C");
+    p.text_secondary = QColor("#4E656B");
+    p.text_muted = QColor("#77898D");
 
-    p.accent = QColor("#268BD2");
-    p.accent_hover = QColor("#1D70AB");
-    p.selection_bg = QColor("#D4E4ED");
-    p.badge_bg = QColor("#E6DFCB");
-    p.reader_infobox_bg = QColor("#EEE8D5");
-    p.reader_code_bg = QColor("#EAE3CF");
-    p.reader_redlink = QColor("#DC322F");
+    p.accent = QColor("#1F6E8C");
+    p.accent_hover = QColor("#175770");
+    p.selection_bg = QColor("#D4E1DE");
+    p.badge_bg = QColor("#E5DCC4");
+    p.reader_infobox_bg = QColor("#EFE7D1");
+    p.reader_code_bg = QColor("#E8DFC7");
+    p.reader_redlink = QColor("#A93D38");
 
-    p.canvas_bg = QColor("#F7F0DC");
-    p.node_default = QColor("#657B83");
-    p.node_selected = QColor("#002B36");
-    p.node_hover = QColor("#268BD2");
-    p.edge_outgoing = QColor("#268BD2");
-    p.edge_incoming = QColor("#859900");
-    p.edge_mutual = QColor("#B58900");
-    p.edge_path = QColor("#DC322F");
-    p.edge_race = QColor("#2AA198");
+    p.canvas_bg = QColor("#F3ECD9");
+    p.node_default = QColor("#697B7F");
+    p.node_selected = QColor("#14262B");
+    p.node_hover = QColor("#1F6E8C");
+    p.edge_outgoing = QColor("#1F6E8C");
+    p.edge_incoming = QColor("#4D7530");
+    p.edge_mutual = QColor("#9C6E19");
+    p.edge_path = QColor("#AD3C36");
+    p.edge_race = QColor("#237872");
 
     p.category_colors = {{
-        QColor("#839496"),  // Uncategorized
-        QColor("#859900"),  // Geography & Places
-        QColor("#268BD2"),  // People & Biography
-        QColor("#2AA198"),  // Science & Nature
-        QColor("#B58900"),  // History
-        QColor("#6C71C4"),  // Arts & Literature
-        QColor("#D33682"),  // Music
-        QColor("#CB4B16"),  // Sports & Games
-        QColor("#DC322F"),  // Society & Politics
-        QColor("#1D70AB"),  // Technology & Computing
-        QColor("#5E7A00"),  // Mathematics & Logic
-        QColor("#996E00"),  // Philosophy & Religion
-        QColor("#8F51A8"),  // Culture & Everyday Life
+        QColor("#869191"),  // Uncategorized
+        QColor("#4B783C"),  // Geography & Places
+        QColor("#246D8F"),  // People & Biography
+        QColor("#267B75"),  // Science & Nature
+        QColor("#A1701D"),  // History
+        QColor("#665694"),  // Arts & Literature
+        QColor("#9E466C"),  // Music
+        QColor("#B05A2B"),  // Sports & Games
+        QColor("#AA3E38"),  // Society & Politics
+        QColor("#36638A"),  // Technology & Computing
+        QColor("#5B7A2C"),  // Mathematics & Logic
+        QColor("#8A6A29"),  // Philosophy & Religion
+        QColor("#75578C"),  // Culture & Everyday Life
     }};
 
     p.structural_colors = {{
-        QColor("#268BD2"),  // Normal
-        QColor("#B58900"),  // Orphan
-        QColor("#DC322F"),  // DeadEnd
-        QColor("#839496"),  // DeadEndOrphan
-        QColor("#6C71C4"),  // OrphanGroup
-        QColor("#CB4B16"),  // DisguisedDeadEnd
-        QColor("#D33682"),  // DisguisedDeadEndOrphan
+        QColor("#246D8F"),  // Normal
+        QColor("#A1701D"),  // Orphan
+        QColor("#AA3E38"),  // DeadEnd
+        QColor("#9FA29A"),  // DeadEndOrphan
+        QColor("#665694"),  // OrphanGroup
+        QColor("#B05A2B"),  // DisguisedDeadEnd
+        QColor("#7B6E8A"),  // DisguisedDeadEndOrphan
     }};
 
     return p;
@@ -1242,60 +1501,60 @@ ThemePalette ThemePalette::arcticMist() {
     p.name = QStringLiteral("Arctic Mist");
     p.is_dark = false;
 
-    p.window_bg = QColor("#F0F4F8");
-    p.panel_bg = QColor("#E6EDF5");
+    p.window_bg = QColor("#F6F8FA");
+    p.panel_bg = QColor("#E8EEF3");
     p.elevated_bg = QColor("#FFFFFF");
     p.input_bg = QColor("#FFFFFF");
-    p.hover_bg = QColor("#DCE5F0");
-    p.border = QColor("#CBD5E1");
-    p.border_strong = QColor("#94A3B8");
+    p.hover_bg = QColor("#DCE4EC");
+    p.border = QColor("#CFD9E3");
+    p.border_strong = QColor("#ACBAC8");
 
-    p.text_primary = QColor("#1A202C");
-    p.text_secondary = QColor("#4A5568");
-    p.text_muted = QColor("#64748B");
+    p.text_primary = QColor("#1B2430");
+    p.text_secondary = QColor("#4F5D6E");
+    p.text_muted = QColor("#788696");
 
-    p.accent = QColor("#2B6CB0");
-    p.accent_hover = QColor("#2C5282");
-    p.selection_bg = QColor("#D5E4F7");
-    p.badge_bg = QColor("#E2E8F0");
-    p.reader_infobox_bg = QColor("#E6EDF5");
-    p.reader_code_bg = QColor("#E2E8F0");
-    p.reader_redlink = QColor("#C53030");
+    p.accent = QColor("#2C628F");
+    p.accent_hover = QColor("#214D73");
+    p.selection_bg = QColor("#D5E2EE");
+    p.badge_bg = QColor("#DFE7EE");
+    p.reader_infobox_bg = QColor("#EBF0F5");
+    p.reader_code_bg = QColor("#E4EBF2");
+    p.reader_redlink = QColor("#A83B40");
 
-    p.canvas_bg = QColor("#F7FAFD");
-    p.node_default = QColor("#64748B");
-    p.node_selected = QColor("#1A202C");
-    p.node_hover = QColor("#2B6CB0");
-    p.edge_outgoing = QColor("#2B6CB0");
-    p.edge_incoming = QColor("#2F855A");
-    p.edge_mutual = QColor("#B7791F");
-    p.edge_path = QColor("#C53030");
-    p.edge_race = QColor("#2C7A7B");
+    p.canvas_bg = QColor("#EEF2F5");
+    p.node_default = QColor("#69788A");
+    p.node_selected = QColor("#131B24");
+    p.node_hover = QColor("#2C628F");
+    p.edge_outgoing = QColor("#2C628F");
+    p.edge_incoming = QColor("#2F7558");
+    p.edge_mutual = QColor("#9C6A24");
+    p.edge_path = QColor("#AA3B42");
+    p.edge_race = QColor("#28757E");
 
     p.category_colors = {{
-        QColor("#64748B"),  // Uncategorized
-        QColor("#2F855A"),  // Geography & Places
-        QColor("#2B6CB0"),  // People & Biography
-        QColor("#2C7A7B"),  // Science & Nature
-        QColor("#B7791F"),  // History
-        QColor("#6B46C1"),  // Arts & Literature
-        QColor("#B83280"),  // Music
-        QColor("#C05621"),  // Sports & Games
-        QColor("#C53030"),  // Society & Politics
-        QColor("#2C5282"),  // Technology & Computing
-        QColor("#276749"),  // Mathematics & Logic
-        QColor("#975A16"),  // Philosophy & Religion
-        QColor("#553C9A"),  // Culture & Everyday Life
+        QColor("#84909D"),  // Uncategorized
+        QColor("#32785A"),  // Geography & Places
+        QColor("#2C628F"),  // People & Biography
+        QColor("#2A7880"),  // Science & Nature
+        QColor("#9E6E27"),  // History
+        QColor("#655296"),  // Arts & Literature
+        QColor("#9C486F"),  // Music
+        QColor("#AF5B33"),  // Sports & Games
+        QColor("#A83B42"),  // Society & Politics
+        QColor("#3B5F96"),  // Technology & Computing
+        QColor("#487846"),  // Mathematics & Logic
+        QColor("#856B2D"),  // Philosophy & Religion
+        QColor("#5A5D99"),  // Culture & Everyday Life
     }};
 
     p.structural_colors = {{
-        QColor("#2B6CB0"),  // Normal
-        QColor("#B7791F"),  // Orphan
-        QColor("#C53030"),  // DeadEnd
-        QColor("#64748B"),  // DeadEndOrphan
-        QColor("#6B46C1"),  // OrphanGroup
-        QColor("#C05621"),  // DisguisedDeadEnd
-        QColor("#B83280"),  // DisguisedDeadEndOrphan
+        QColor("#2C628F"),  // Normal
+        QColor("#9E6E27"),  // Orphan
+        QColor("#A83B42"),  // DeadEnd
+        QColor("#A3AEBA"),  // DeadEndOrphan
+        QColor("#655296"),  // OrphanGroup
+        QColor("#AF5B33"),  // DisguisedDeadEnd
+        QColor("#787094"),  // DisguisedDeadEndOrphan
     }};
 
     return p;
@@ -1442,12 +1701,48 @@ std::expected<ThemePalette, std::string> ThemePalette::fromJsonString(std::strin
     return palette;
 }
 
+QPalette ThemePalette::buildApplicationPalette() const {
+    QPalette pal;
+    auto set_role = [&pal](QPalette::ColorRole role,
+                           const QColor& active,
+                           const QColor& inactive,
+                           const QColor& disabled) {
+        pal.setColor(QPalette::Active, role, active);
+        pal.setColor(QPalette::Inactive, role, inactive);
+        pal.setColor(QPalette::Disabled, role, disabled);
+    };
+
+    set_role(QPalette::Window, window_bg, window_bg, window_bg);
+    set_role(QPalette::WindowText, text_primary, text_primary, text_muted);
+    set_role(QPalette::Base, input_bg, input_bg, panel_bg);
+    set_role(QPalette::AlternateBase, panel_bg, panel_bg, window_bg);
+    set_role(QPalette::ToolTipBase, elevated_bg, elevated_bg, elevated_bg);
+    set_role(QPalette::ToolTipText, text_primary, text_primary, text_muted);
+    set_role(QPalette::Text, text_primary, text_primary, text_muted);
+    set_role(QPalette::Button, elevated_bg, elevated_bg, panel_bg);
+    set_role(QPalette::ButtonText, text_primary, text_primary, text_muted);
+    set_role(QPalette::Highlight, selection_bg, hover_bg, hover_bg);
+    set_role(QPalette::HighlightedText, text_primary, text_primary, text_muted);
+    set_role(QPalette::Link, accent, accent, text_muted);
+    set_role(QPalette::LinkVisited, accent_hover, accent_hover, text_muted);
+    set_role(QPalette::PlaceholderText, text_muted, text_muted, text_muted);
+    set_role(QPalette::BrightText, elevated_bg, elevated_bg, text_muted);
+    set_role(QPalette::Light, elevated_bg, elevated_bg, panel_bg);
+    set_role(QPalette::Midlight, hover_bg, hover_bg, panel_bg);
+    set_role(QPalette::Mid, border, border, border);
+    set_role(QPalette::Dark, border_strong, border_strong, border);
+    set_role(QPalette::Shadow, canvas_bg, canvas_bg, canvas_bg);
+
+    return pal;
+}
+
 QString ThemePalette::buildApplicationQss(const QString& ui_font_family,
                                           const QString& mono_font_family) const {
     // Choose readable foreground color over solid accent buttons based on theme polarity.
     const QColor accent_fg = is_dark ? window_bg : elevated_bg;
+    const QColor segmented_track = is_dark ? input_bg : hover_bg;
 
-    const std::array<TemplateToken, 20> tokens = {{
+    const std::array<TemplateToken, 24> tokens = {{
         {"ui_font", sanitizeCssFontFamily(ui_font_family)},
         {"mono_font", sanitizeCssFontFamily(mono_font_family)},
         {"window_bg", formatHexColor(window_bg)},
@@ -1466,6 +1761,10 @@ QString ThemePalette::buildApplicationQss(const QString& ui_font_family,
         {"selection_bg", formatHexColor(selection_bg)},
         {"badge_bg", formatHexColor(badge_bg)},
         {"subtle_divider", formatRgbaColor(border, 0.35)},
+        {"hud_bg", formatRgbaColor(panel_bg, 0.88)},
+        {"segmented_track_bg", formatHexColor(segmented_track)},
+        {"destructive_hover_bg", formatRgbaColor(edge_path, 0.14)},
+        {"edge_path", formatHexColor(edge_path)},
         {"reader_infobox_bg", formatHexColor(reader_infobox_bg)},
         {"reader_code_bg", formatHexColor(reader_code_bg)},
     }};
@@ -1479,7 +1778,7 @@ QString ThemePalette::buildReaderCss(const QString& prose_font_family,
     const int clamped_zoom = std::clamp(zoom_percent, 70, 180);
     const double scale = static_cast<double>(clamped_zoom) / 100.0;
 
-    const std::array<TemplateToken, 16> tokens = {{
+    const std::array<TemplateToken, 17> tokens = {{
         {"prose_font", sanitizeCssFontFamily(prose_font_family)},
         {"mono_font", sanitizeCssFontFamily(mono_font_family)},
         {"body_font_px", std::format("{:.1f}px", 13.5 * scale)},
@@ -1489,6 +1788,7 @@ QString ThemePalette::buildReaderCss(const QString& prose_font_family,
         {"panel_bg", formatHexColor(panel_bg)},
         {"elevated_bg", formatHexColor(elevated_bg)},
         {"border", formatHexColor(border)},
+        {"border_strong", formatHexColor(border_strong)},
         {"text_primary", formatHexColor(text_primary)},
         {"text_secondary", formatHexColor(text_secondary)},
         {"text_muted", formatHexColor(text_muted)},

@@ -3,6 +3,7 @@
 #include "core/types.hpp"
 
 #include <QColor>
+#include <QPalette>
 #include <QString>
 
 #include <array>
@@ -102,6 +103,7 @@ struct ThemePalette {
     [[nodiscard]] static std::expected<ThemePalette, std::string> fromJsonString(
         std::string_view json_text);
 
+    [[nodiscard]] QPalette buildApplicationPalette() const;
     [[nodiscard]] QString buildApplicationQss(
         const QString& ui_font_family, const QString& mono_font_family) const;
     [[nodiscard]] QString buildReaderCss(
