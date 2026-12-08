@@ -9,6 +9,7 @@
 #include <QEvent>
 #include <QFont>
 #include <QFontMetricsF>
+#include <QInputDevice>
 #include <QMouseEvent>
 #include <QNativeGestureEvent>
 #include <QOpenGLContext>
@@ -21,6 +22,7 @@
 #include <QString>
 #include <QTimer>
 #include <QWheelEvent>
+#include <QElapsedTimer>
 
 #include <algorithm>
 #include <array>
@@ -881,6 +883,10 @@ struct GraphViewport::Impl {
     float degree_contrast = 1.00f;
     bool show_detached_orphans = true;
     NavigationMode navigation_mode = NavigationMode::Auto;
+    // Latched per-gesture classification of wheel streams (Auto mode).
+    bool wheel_stream_is_pan = false;
+    bool wheel_stream_valid = false;
+    QElapsedTimer wheel_stream_clock;
     QString status_overlay_text;
 
     core::DocId selected_id = core::kInvalidDocId;
@@ -930,6 +936,7 @@ struct GraphViewport::Impl {
 
     QTimer anim_timer;
     bool camera_anim_active = false;
+    bool camera_anim_pan_fast = false;
     bool ego_spring_active = false;
     std::uint32_t ego_spring_steps_done = 0u;
     bool spatial_index_dirty = false;
@@ -1140,6 +1147,7 @@ struct GraphViewport::Impl {
             target_center_y =
                 anchor.y + (static_cast<float>(cursor.y()) - 0.5f * vh) / next_scale;
             camera_anim_active = true;
+            camera_anim_pan_fast = false;
             updateAnimTimerState();
             return;
         }
@@ -1156,12 +1164,50 @@ struct GraphViewport::Impl {
         target_center_x = center_x;
         target_center_y = center_y;
         camera_anim_active = false;
+        camera_anim_pan_fast = false;
         updateAnimTimerState();
 
         if (view_mode == ViewMode::GlobalMap &&
             (prev_zoom >= kLocalEdgeZoomThreshold || zoom >= kLocalEdgeZoomThreshold)) {
             edges_dirty = true;
         }
+    }
+
+    void applyPanDelta(
+        GraphViewport& viewport, float pan_dx, float pan_dy, bool smooth_animate, float vw, float vh) {
+        if (!std::isfinite(pan_dx) || !std::isfinite(pan_dy) ||
+            (std::abs(pan_dx) <= 1e-6f && std::abs(pan_dy) <= 1e-6f)) {
+            return;
+        }
+
+        clearHoverState(viewport);
+        const float scale = std::max(zoom * computeBaseScale(vw, vh), 1e-5f);
+
+        if (smooth_animate) {
+            // Coalesce split single-axis wheel events (e.g. WM_MOUSEWHEEL + WM_MOUSEHWHEEL)
+            // into a shared 2D target so diagonal panning renders smoothly without stair-stepping.
+            target_center_x -= pan_dx / scale;
+            target_center_y += pan_dy / scale;
+            target_zoom = zoom;
+            camera_anim_active = true;
+            camera_anim_pan_fast = true;
+            updateAnimTimerState();
+            return;
+        }
+
+        camera_anim_active = false;
+        camera_anim_pan_fast = false;
+        updateAnimTimerState();
+        center_x -= pan_dx / scale;
+        center_y += pan_dy / scale;
+        target_center_x = center_x;
+        target_center_y = center_y;
+        target_zoom = zoom;
+
+        if (view_mode == ViewMode::GlobalMap && zoom >= kLocalEdgeZoomThreshold) {
+            edges_dirty = true;
+        }
+        viewport.update();
     }
 
     void updateAnimTimerState() {
@@ -2631,18 +2677,20 @@ GraphViewport::GraphViewport(QWidget* parent)
     impl_->anim_timer.setInterval(16);
     connect(&impl_->anim_timer, &QTimer::timeout, this, [this]() {
         constexpr float kLerpAlpha = 0.22f;
+        constexpr float kPanLerpAlpha = 0.42f;
 
         const float vw = static_cast<float>(std::max(width(), 1));
         const float vh = static_cast<float>(std::max(height(), 1));
 
         if (impl_->camera_anim_active) {
+            const float alpha = impl_->camera_anim_pan_fast ? kPanLerpAlpha : kLerpAlpha;
             const float prev_zoom = impl_->zoom;
-            impl_->center_x += (impl_->target_center_x - impl_->center_x) * kLerpAlpha;
-            impl_->center_y += (impl_->target_center_y - impl_->center_y) * kLerpAlpha;
+            impl_->center_x += (impl_->target_center_x - impl_->center_x) * alpha;
+            impl_->center_y += (impl_->target_center_y - impl_->center_y) * alpha;
 
             const float log_cur = std::log(std::max(impl_->zoom, kMinZoom));
             const float log_tgt = std::log(std::max(impl_->target_zoom, kMinZoom));
-            impl_->zoom = std::exp(log_cur + (log_tgt - log_cur) * kLerpAlpha);
+            impl_->zoom = std::exp(log_cur + (log_tgt - log_cur) * alpha);
 
             const float scale = std::max(impl_->zoom * impl_->computeBaseScale(vw, vh), 1e-5f);
             const float px_delta = std::hypot(
@@ -2656,6 +2704,7 @@ GraphViewport::GraphViewport(QWidget* parent)
                 impl_->center_y = impl_->target_center_y;
                 impl_->zoom = impl_->target_zoom;
                 impl_->camera_anim_active = false;
+                impl_->camera_anim_pan_fast = false;
             }
 
             if (impl_->view_mode == ViewMode::GlobalMap &&
@@ -3011,6 +3060,7 @@ void GraphViewport::setSelectedNode(core::DocId doc_id, bool animate_focus) {
             impl_->target_center_y = 0.0f;
             impl_->target_zoom = 1.0f;
             impl_->camera_anim_active = true;
+            impl_->camera_anim_pan_fast = false;
             impl_->updateAnimTimerState();
         }
         update();
@@ -3027,6 +3077,7 @@ void GraphViewport::setSelectedNode(core::DocId doc_id, bool animate_focus) {
             impl_->target_center_y = pos.y;
             impl_->target_zoom = std::max(impl_->zoom, kFocusMinZoom);
             impl_->camera_anim_active = true;
+            impl_->camera_anim_pan_fast = false;
             impl_->updateAnimTimerState();
         }
     }
@@ -3125,6 +3176,8 @@ void GraphViewport::setNavigationMode(NavigationMode mode) {
         return;
     }
     impl_->navigation_mode = mode;
+    impl_->wheel_stream_valid = false;
+    impl_->wheel_stream_is_pan = false;
 }
 
 void GraphViewport::setStatusOverlayText(const QString& text) {
@@ -3157,6 +3210,7 @@ void GraphViewport::resetView() {
     }
 
     impl_->camera_anim_active = true;
+    impl_->camera_anim_pan_fast = false;
     impl_->updateAnimTimerState();
 }
 
@@ -3223,16 +3277,28 @@ NavigationMode GraphViewport::navigationMode() const noexcept {
 bool GraphViewport::event(QEvent* event) {
     if (event != nullptr && event->type() == QEvent::NativeGesture) {
         auto* gesture = static_cast<QNativeGestureEvent*>(event);
+        const float vw = static_cast<float>(std::max(width(), 1));
+        const float vh = static_cast<float>(std::max(height(), 1));
         if (gesture->gestureType() == Qt::ZoomNativeGesture) {
             const double raw_val = gesture->value();
             if (std::isfinite(raw_val)) {
                 const float factor =
                     std::clamp(static_cast<float>(1.0 + raw_val), 0.50f, 2.00f);
-                const float vw = static_cast<float>(std::max(width(), 1));
-                const float vh = static_cast<float>(std::max(height(), 1));
                 impl_->applyCursorAnchoredZoom(gesture->position(), factor, false, vw, vh);
                 update();
             }
+            gesture->accept();
+            return true;
+        }
+        if (gesture->gestureType() == Qt::PanNativeGesture) {
+            const QPointF delta = gesture->delta();
+            impl_->applyPanDelta(
+                *this,
+                static_cast<float>(delta.x()),
+                static_cast<float>(delta.y()),
+                false,
+                vw,
+                vh);
             gesture->accept();
             return true;
         }
@@ -3955,12 +4021,35 @@ void GraphViewport::wheelEvent(QWheelEvent* event) {
                 do_zoom = true;
                 break;
             case NavigationMode::Auto: {
-                const bool trackpad_pan =
+                constexpr qint64 kStreamTimeoutMs = 450;
+                const bool begins_stream =
+                    event->phase() == Qt::ScrollBegin ||
+                    !impl_->wheel_stream_valid ||
+                    !impl_->wheel_stream_clock.isValid() ||
+                    impl_->wheel_stream_clock.elapsed() > kStreamTimeoutMs;
+                const QInputDevice* dev = event->device();
+                const bool device_is_touchpad =
+                    dev != nullptr &&
+                    (dev->type() == QInputDevice::DeviceType::TouchPad ||
+                     dev->hasCapability(QInputDevice::Capability::PixelScroll));
+                // Mouse wheel notches are whole multiples of 120 on a single
+                // axis; anything else (touchpad device, sub-notch, horizontal,
+                // pixel based, phased) comes from a precision touchpad.
+                const bool touchpad_evidence =
+                    device_is_touchpad ||
                     !pixel_delta.isNull() ||
                     event->phase() != Qt::NoScrollPhase ||
                     event->source() == Qt::MouseEventSynthesizedBySystem ||
-                    angle_delta.x() != 0;
-                do_zoom = !trackpad_pan;
+                    angle_delta.x() != 0 ||
+                    (angle_delta.y() % 120) != 0;
+                if (begins_stream) {
+                    impl_->wheel_stream_is_pan = touchpad_evidence;
+                    impl_->wheel_stream_valid = true;
+                } else if (touchpad_evidence) {
+                    impl_->wheel_stream_is_pan = true;
+                }
+                impl_->wheel_stream_clock.restart();
+                do_zoom = !impl_->wheel_stream_is_pan;
                 break;
             }
         }
@@ -3990,31 +4079,15 @@ void GraphViewport::wheelEvent(QWheelEvent* event) {
         return;
     }
 
-    const float pan_dx = !pixel_delta.isNull()
+    constexpr float kAnglePanScale = 0.45f;
+    const bool has_pixel_delta = !pixel_delta.isNull();
+    const float pan_dx = has_pixel_delta
                              ? static_cast<float>(pixel_delta.x())
-                             : static_cast<float>(angle_delta.x()) * 0.45f;
-    const float pan_dy = !pixel_delta.isNull()
+                             : static_cast<float>(angle_delta.x()) * kAnglePanScale;
+    const float pan_dy = has_pixel_delta
                              ? static_cast<float>(pixel_delta.y())
-                             : static_cast<float>(angle_delta.y()) * 0.45f;
-    if (std::abs(pan_dx) <= 1e-6f && std::abs(pan_dy) <= 1e-6f) {
-        event->accept();
-        return;
-    }
-
-    const float scale = std::max(impl_->zoom * impl_->computeBaseScale(vw, vh), 1e-5f);
-    impl_->camera_anim_active = false;
-    impl_->updateAnimTimerState();
-    impl_->center_x -= pan_dx / scale;
-    impl_->center_y += pan_dy / scale;
-    impl_->target_center_x = impl_->center_x;
-    impl_->target_center_y = impl_->center_y;
-    impl_->target_zoom = impl_->zoom;
-
-    if (impl_->view_mode == ViewMode::GlobalMap &&
-        impl_->zoom >= kLocalEdgeZoomThreshold) {
-        impl_->edges_dirty = true;
-    }
-    update();
+                             : static_cast<float>(angle_delta.y()) * kAnglePanScale;
+    impl_->applyPanDelta(*this, pan_dx, pan_dy, !has_pixel_delta, vw, vh);
     event->accept();
 }
 
