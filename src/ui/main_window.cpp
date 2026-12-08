@@ -1375,7 +1375,6 @@ struct MainWindow::Impl {
                 updateHopDistancesForSelection();
             }
         }
-        setRightSidebarVisible(true);
         if (article_reader != nullptr && article_reader->currentDocId() != doc_id) {
             article_reader->displayArticle(doc_id, push_history);
         }

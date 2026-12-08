@@ -1307,15 +1307,28 @@ TEST_CASE("MainWindow loads dataset, collapses reader by default, drives floatin
     // Slim top bar must not contain theme combo or viewport buttons directly.
     CHECK(toolbar->findChild<QComboBox*>() == nullptr);
 
-    // Reader is collapsed by default until an article is selected.
+    // Reader is collapsed by default.
     CHECK_FALSE(reader->isVisibleTo(&window));
     REQUIRE(splitter->sizes().size() == 3);
     CHECK(splitter->sizes()[2] == 0);
 
-    // Selecting an article via ControlSidebar auto-opens the Article Reader.
+    // Selecting an article loads it into the reader without auto-opening the sidebar.
     emit sidebar->articleSelected(0u, true);
-    CHECK(reader->isVisibleTo(&window));
+    CHECK_FALSE(reader->isVisibleTo(&window));
     CHECK(reader->currentDocId() == 0u);
+
+    // Opening and closing the Article Reader manually via the toolbar toggle.
+    auto* reader_toggle_btn = findButtonByText<QToolButton>(window, QStringLiteral("Article Reader"));
+    REQUIRE(reader_toggle_btn != nullptr);
+    reader_toggle_btn->click();
+    CHECK(reader->isVisibleTo(&window));
+    reader_toggle_btn->click();
+    CHECK_FALSE(reader->isVisibleTo(&window));
+
+    // Selecting another node (via ControlSidebar or GraphViewport) keeps it closed.
+    emit viewport->nodeSelected(1u);
+    CHECK_FALSE(reader->isVisibleTo(&window));
+    CHECK(reader->currentDocId() == 1u);
 
     auto* explore_btn = findButtonByText<QToolButton>(window, QStringLiteral("Explore"));
     auto* race_btn = findButtonByText<QToolButton>(window, QStringLiteral("Wiki Race"));
