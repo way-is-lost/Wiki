@@ -541,8 +541,9 @@ struct MainWindow::Impl {
             prefs.custom_theme_path.clear();
         }
 
+        constexpr int kMaxThemeIndex = static_cast<int>(theme::kBuiltInThemeCount) - 1;
         const auto built_in =
-            static_cast<theme::BuiltInTheme>(std::clamp(prefs.theme_index, 0, 7));
+            static_cast<theme::BuiltInTheme>(std::clamp(prefs.theme_index, 0, kMaxThemeIndex));
         updating_theme_programmatically = true;
         owner->applyTheme(theme::ThemePalette::fromBuiltIn(built_in));
         updating_theme_programmatically = false;
@@ -1123,7 +1124,8 @@ struct MainWindow::Impl {
             &settings::SettingsDialog::builtInThemeSelected,
             owner,
             [this](int idx) {
-                const int clamped = std::clamp(idx, 0, 7);
+                constexpr int kMaxThemeIndex = static_cast<int>(theme::kBuiltInThemeCount) - 1;
+                const int clamped = std::clamp(idx, 0, kMaxThemeIndex);
                 prefs.theme_index = clamped;
                 prefs.custom_theme_path.clear();
                 updating_theme_programmatically = true;

@@ -1560,6 +1560,262 @@ ThemePalette ThemePalette::arcticMist() {
     return p;
 }
 
+ThemePalette ThemePalette::graphiteStudio() {
+    ThemePalette p;
+    p.name = QStringLiteral("Graphite Studio");
+    p.is_dark = true;
+
+    p.window_bg = QColor("#171A20");
+    p.panel_bg = QColor("#1C2027");
+    p.elevated_bg = QColor("#242933");
+    p.input_bg = QColor("#13161B");
+    p.hover_bg = QColor("#2B313D");
+    p.border = QColor("#2E3440");
+    p.border_strong = QColor("#434C5E");
+
+    p.text_primary = QColor("#EEF1F6");
+    p.text_secondary = QColor("#A8B1C2");
+    p.text_muted = QColor("#737D91");
+
+    p.accent = QColor("#4E9EEF");
+    p.accent_hover = QColor("#6BB1F5");
+    p.selection_bg = QColor("#233852");
+    p.badge_bg = QColor("#252B36");
+    p.reader_infobox_bg = QColor("#1A1E25");
+    p.reader_code_bg = QColor("#20252E");
+    p.reader_redlink = QColor("#E56B6F");
+
+    p.canvas_bg = QColor("#101216");
+    p.node_default = QColor("#9AA6BA");
+    p.node_selected = QColor("#F7F9FC");
+    p.node_hover = QColor("#F5C962");
+    p.edge_outgoing = QColor("#54A8F5");
+    p.edge_incoming = QColor("#46C28E");
+    p.edge_mutual = QColor("#EAB049");
+    p.edge_path = QColor("#ED6663");
+    p.edge_race = QColor("#3AC2C9");
+
+    p.category_colors = {{
+        QColor("#8490A4"),  // Uncategorized
+        QColor("#42C484"),  // Geography & Places
+        QColor("#4D9EEB"),  // People & Biography
+        QColor("#2EC4B6"),  // Science & Nature
+        QColor("#EAB049"),  // History
+        QColor("#A57CEB"),  // Arts & Literature
+        QColor("#E870A4"),  // Music
+        QColor("#EB844A"),  // Sports & Games
+        QColor("#E86169"),  // Society & Politics
+        QColor("#6D89E8"),  // Technology & Computing
+        QColor("#8BC94B"),  // Mathematics & Logic
+        QColor("#DFC14B"),  // Philosophy & Religion
+        QColor("#CC78DC"),  // Culture & Everyday Life
+    }};
+
+    p.structural_colors = {{
+        QColor("#4D9EEB"),  // Normal
+        QColor("#EAB049"),  // Orphan
+        QColor("#E86169"),  // DeadEnd
+        QColor("#6B768A"),  // DeadEndOrphan
+        QColor("#A57CEB"),  // OrphanGroup
+        QColor("#EB844A"),  // DisguisedDeadEnd
+        QColor("#9D8AC4"),  // DisguisedDeadEndOrphan
+    }};
+
+    return p;
+}
+
+ThemePalette ThemePalette::inkwellDusk() {
+    ThemePalette p;
+    p.name = QStringLiteral("Inkwell Dusk");
+    p.is_dark = true;
+
+    p.window_bg = QColor("#1B1D29");
+    p.panel_bg = QColor("#212433");
+    p.elevated_bg = QColor("#2A2E40");
+    p.input_bg = QColor("#161822");
+    p.hover_bg = QColor("#32374D");
+    p.border = QColor("#34394F");
+    p.border_strong = QColor("#4B5270");
+
+    p.text_primary = QColor("#ECEFF7");
+    p.text_secondary = QColor("#AEB5CC");
+    p.text_muted = QColor("#7A829E");
+
+    p.accent = QColor("#E8A84C");
+    p.accent_hover = QColor("#F2BA68");
+    p.selection_bg = QColor("#3A3548");
+    p.badge_bg = QColor("#292D3F");
+    p.reader_infobox_bg = QColor("#1E212E");
+    p.reader_code_bg = QColor("#242838");
+    p.reader_redlink = QColor("#E86C7A");
+
+    p.canvas_bg = QColor("#13141C");
+    p.node_default = QColor("#9EA6C2");
+    p.node_selected = QColor("#FAF6EE");
+    p.node_hover = QColor("#F2BC63");
+    p.edge_outgoing = QColor("#64A2F0");
+    p.edge_incoming = QColor("#52C78E");
+    p.edge_mutual = QColor("#E8A84C");
+    p.edge_path = QColor("#EB6877");
+    p.edge_race = QColor("#4DC7C7");
+
+    p.category_colors = {{
+        QColor("#8A92AE"),  // Uncategorized
+        QColor("#52C78E"),  // Geography & Places
+        QColor("#64A2F0"),  // People & Biography
+        QColor("#42C4BD"),  // Science & Nature
+        QColor("#EEB24D"),  // History
+        QColor("#AE84EB"),  // Arts & Literature
+        QColor("#EC76A8"),  // Music
+        QColor("#ED8A54"),  // Sports & Games
+        QColor("#EB6574"),  // Society & Politics
+        QColor("#7E93EE"),  // Technology & Computing
+        QColor("#96CA5A"),  // Mathematics & Logic
+        QColor("#E2C85B"),  // Philosophy & Religion
+        QColor("#D282DC"),  // Culture & Everyday Life
+    }};
+
+    p.structural_colors = {{
+        QColor("#64A2F0"),  // Normal
+        QColor("#EEB24D"),  // Orphan
+        QColor("#EB6574"),  // DeadEnd
+        QColor("#727A96"),  // DeadEndOrphan
+        QColor("#AE84EB"),  // OrphanGroup
+        QColor("#ED8A54"),  // DisguisedDeadEnd
+        QColor("#A38EC4"),  // DisguisedDeadEndOrphan
+    }};
+
+    return p;
+}
+
+ThemePalette ThemePalette::everforestSlate() {
+    ThemePalette p;
+    p.name = QStringLiteral("Everforest Slate");
+    p.is_dark = true;
+
+    p.window_bg = QColor("#1C221F");
+    p.panel_bg = QColor("#222925");
+    p.elevated_bg = QColor("#2B332E");
+    p.input_bg = QColor("#171C19");
+    p.hover_bg = QColor("#333D37");
+    p.border = QColor("#36403A");
+    p.border_strong = QColor("#4B5850");
+
+    p.text_primary = QColor("#ECE8DF");
+    p.text_secondary = QColor("#B3B5A8");
+    p.text_muted = QColor("#7F8578");
+
+    p.accent = QColor("#5AC49A");
+    p.accent_hover = QColor("#74D1AC");
+    p.selection_bg = QColor("#283E35");
+    p.badge_bg = QColor("#2A322D");
+    p.reader_infobox_bg = QColor("#1F2622");
+    p.reader_code_bg = QColor("#252D28");
+    p.reader_redlink = QColor("#E56F68");
+
+    p.canvas_bg = QColor("#131715");
+    p.node_default = QColor("#9DA89E");
+    p.node_selected = QColor("#F8F5EC");
+    p.node_hover = QColor("#F2BE5C");
+    p.edge_outgoing = QColor("#5BA8E8");
+    p.edge_incoming = QColor("#5AC49A");
+    p.edge_mutual = QColor("#EBB352");
+    p.edge_path = QColor("#E86B63");
+    p.edge_race = QColor("#4CC4BA");
+
+    p.category_colors = {{
+        QColor("#8B968C"),  // Uncategorized
+        QColor("#52C98A"),  // Geography & Places
+        QColor("#5BA8E8"),  // People & Biography
+        QColor("#3DC4B6"),  // Science & Nature
+        QColor("#EEB54E"),  // History
+        QColor("#AD82E8"),  // Arts & Literature
+        QColor("#E8769E"),  // Music
+        QColor("#EC864B"),  // Sports & Games
+        QColor("#E86464"),  // Society & Politics
+        QColor("#7794EC"),  // Technology & Computing
+        QColor("#96C955"),  // Mathematics & Logic
+        QColor("#DFC452"),  // Philosophy & Religion
+        QColor("#CE7ED6"),  // Culture & Everyday Life
+    }};
+
+    p.structural_colors = {{
+        QColor("#5BA8E8"),  // Normal
+        QColor("#EEB54E"),  // Orphan
+        QColor("#E86464"),  // DeadEnd
+        QColor("#717C73"),  // DeadEndOrphan
+        QColor("#AD82E8"),  // OrphanGroup
+        QColor("#EC864B"),  // DisguisedDeadEnd
+        QColor("#9B88B8"),  // DisguisedDeadEndOrphan
+    }};
+
+    return p;
+}
+
+ThemePalette ThemePalette::draftingVellum() {
+    ThemePalette p;
+    p.name = QStringLiteral("Drafting Vellum");
+    p.is_dark = false;
+
+    p.window_bg = QColor("#F9F8F4");
+    p.panel_bg = QColor("#EDEBE4");
+    p.elevated_bg = QColor("#FFFFFF");
+    p.input_bg = QColor("#FFFFFF");
+    p.hover_bg = QColor("#E3E0D7");
+    p.border = QColor("#D5D1C6");
+    p.border_strong = QColor("#B3AEA0");
+
+    p.text_primary = QColor("#181B22");
+    p.text_secondary = QColor("#4A505E");
+    p.text_muted = QColor("#747B8A");
+
+    p.accent = QColor("#1B62C2");
+    p.accent_hover = QColor("#144D9C");
+    p.selection_bg = QColor("#D2E2F7");
+    p.badge_bg = QColor("#E5E2D9");
+    p.reader_infobox_bg = QColor("#F1EFE8");
+    p.reader_code_bg = QColor("#EAE7DF");
+    p.reader_redlink = QColor("#C23038");
+
+    p.canvas_bg = QColor("#F2F0EA");
+    p.node_default = QColor("#5C6475");
+    p.node_selected = QColor("#12151C");
+    p.node_hover = QColor("#C96D08");
+    p.edge_outgoing = QColor("#1B66C9");
+    p.edge_incoming = QColor("#147D52");
+    p.edge_mutual = QColor("#B06A0C");
+    p.edge_path = QColor("#C42938");
+    p.edge_race = QColor("#0C7A82");
+
+    p.category_colors = {{
+        QColor("#767E8F"),  // Uncategorized
+        QColor("#147D52"),  // Geography & Places
+        QColor("#1B66C9"),  // People & Biography
+        QColor("#0C7A82"),  // Science & Nature
+        QColor("#B06A0C"),  // History
+        QColor("#6C3EC2"),  // Arts & Literature
+        QColor("#BC2F72"),  // Music
+        QColor("#C44E18"),  // Sports & Games
+        QColor("#C42938"),  // Society & Politics
+        QColor("#3754C4"),  // Technology & Computing
+        QColor("#417A18"),  // Mathematics & Logic
+        QColor("#8F6B0E"),  // Philosophy & Religion
+        QColor("#9335A8"),  // Culture & Everyday Life
+    }};
+
+    p.structural_colors = {{
+        QColor("#1B66C9"),  // Normal
+        QColor("#B06A0C"),  // Orphan
+        QColor("#C42938"),  // DeadEnd
+        QColor("#8C93A1"),  // DeadEndOrphan
+        QColor("#6C3EC2"),  // OrphanGroup
+        QColor("#C44E18"),  // DisguisedDeadEnd
+        QColor("#7E64A3"),  // DisguisedDeadEndOrphan
+    }};
+
+    return p;
+}
+
 ThemePalette ThemePalette::fromBuiltIn(BuiltInTheme id) {
     switch (id) {
         case BuiltInTheme::ObsidianDark:
@@ -1578,11 +1834,19 @@ ThemePalette ThemePalette::fromBuiltIn(BuiltInTheme id) {
             return solarizedPaper();
         case BuiltInTheme::ArcticMist:
             return arcticMist();
+        case BuiltInTheme::GraphiteStudio:
+            return graphiteStudio();
+        case BuiltInTheme::InkwellDusk:
+            return inkwellDusk();
+        case BuiltInTheme::EverforestSlate:
+            return everforestSlate();
+        case BuiltInTheme::DraftingVellum:
+            return draftingVellum();
     }
     return obsidianDark();
 }
 
-std::array<ThemePalette, 8> ThemePalette::builtInThemes() {
+std::array<ThemePalette, kBuiltInThemeCount> ThemePalette::builtInThemes() {
     return {
         obsidianDark(),
         crispDaylight(),
@@ -1592,6 +1856,10 @@ std::array<ThemePalette, 8> ThemePalette::builtInThemes() {
         monokaiCarbon(),
         solarizedPaper(),
         arcticMist(),
+        graphiteStudio(),
+        inkwellDusk(),
+        everforestSlate(),
+        draftingVellum(),
     };
 }
 

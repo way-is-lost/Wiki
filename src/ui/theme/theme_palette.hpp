@@ -24,7 +24,13 @@ enum class BuiltInTheme : std::uint8_t {
     MonokaiCarbon = 5,
     SolarizedPaper = 6,
     ArcticMist = 7,
+    GraphiteStudio = 8,
+    InkwellDusk = 9,
+    EverforestSlate = 10,
+    DraftingVellum = 11,
 };
+
+inline constexpr std::size_t kBuiltInThemeCount = 12u;
 
 struct alignas(16) GlThemeUniformBlock {
     std::array<float, 4> canvas_bg{};
@@ -96,8 +102,12 @@ struct ThemePalette {
     [[nodiscard]] static ThemePalette monokaiCarbon();
     [[nodiscard]] static ThemePalette solarizedPaper();
     [[nodiscard]] static ThemePalette arcticMist();
+    [[nodiscard]] static ThemePalette graphiteStudio();
+    [[nodiscard]] static ThemePalette inkwellDusk();
+    [[nodiscard]] static ThemePalette everforestSlate();
+    [[nodiscard]] static ThemePalette draftingVellum();
     [[nodiscard]] static ThemePalette fromBuiltIn(BuiltInTheme id);
-    [[nodiscard]] static std::array<ThemePalette, 8> builtInThemes();
+    [[nodiscard]] static std::array<ThemePalette, kBuiltInThemeCount> builtInThemes();
 
     [[nodiscard]] std::string toJsonString() const;
     [[nodiscard]] static std::expected<ThemePalette, std::string> fromJsonString(

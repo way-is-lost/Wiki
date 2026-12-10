@@ -1,4 +1,5 @@
 #include "ui/settings/app_settings.hpp"
+#include "ui/theme/theme_palette.hpp"
 
 #include <algorithm>
 
@@ -6,7 +7,7 @@ namespace wiki::ui::settings {
 
 namespace {
 
-constexpr int kBuiltInThemeMax = 7;
+constexpr int kBuiltInThemeMax = static_cast<int>(theme::kBuiltInThemeCount) - 1;
 
 [[nodiscard]] float clampGlowIntensity(float value) noexcept {
     return std::clamp(value, 0.0f, 1.50f);

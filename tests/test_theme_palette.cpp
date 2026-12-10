@@ -108,7 +108,8 @@ TEST_CASE("Built-in themes match design tokens and polarity", "[theme]") {
     using wiki::ui::theme::ThemePalette;
 
     const auto themes = ThemePalette::builtInThemes();
-    REQUIRE(themes.size() == 8);
+    REQUIRE(themes.size() == wiki::ui::theme::kBuiltInThemeCount);
+    REQUIRE(themes.size() == 12);
 
     const auto& obsidian_dark = themes[0];
     CHECK(obsidian_dark.name == "Obsidian Dark");
@@ -221,6 +222,54 @@ TEST_CASE("Built-in themes match design tokens and polarity", "[theme]") {
     CHECK(arctic_mist.accent == QColor("#2C628F"));
     CHECK(arctic_mist.node_selected == QColor("#131B24"));
 
+    const auto& graphite_studio = themes[8];
+    CHECK(graphite_studio.name == "Graphite Studio");
+    CHECK(graphite_studio.is_dark);
+    CHECK(graphite_studio.canvas_bg == QColor("#101216"));
+    CHECK(graphite_studio.window_bg == QColor("#171A20"));
+    CHECK(graphite_studio.panel_bg == QColor("#1C2027"));
+    CHECK(graphite_studio.elevated_bg == QColor("#242933"));
+    CHECK(graphite_studio.border == QColor("#2E3440"));
+    CHECK(graphite_studio.text_primary == QColor("#EEF1F6"));
+    CHECK(graphite_studio.accent == QColor("#4E9EEF"));
+    CHECK(graphite_studio.node_selected == QColor("#F7F9FC"));
+
+    const auto& inkwell_dusk = themes[9];
+    CHECK(inkwell_dusk.name == "Inkwell Dusk");
+    CHECK(inkwell_dusk.is_dark);
+    CHECK(inkwell_dusk.canvas_bg == QColor("#13141C"));
+    CHECK(inkwell_dusk.window_bg == QColor("#1B1D29"));
+    CHECK(inkwell_dusk.panel_bg == QColor("#212433"));
+    CHECK(inkwell_dusk.elevated_bg == QColor("#2A2E40"));
+    CHECK(inkwell_dusk.border == QColor("#34394F"));
+    CHECK(inkwell_dusk.text_primary == QColor("#ECEFF7"));
+    CHECK(inkwell_dusk.accent == QColor("#E8A84C"));
+    CHECK(inkwell_dusk.node_selected == QColor("#FAF6EE"));
+
+    const auto& everforest_slate = themes[10];
+    CHECK(everforest_slate.name == "Everforest Slate");
+    CHECK(everforest_slate.is_dark);
+    CHECK(everforest_slate.canvas_bg == QColor("#131715"));
+    CHECK(everforest_slate.window_bg == QColor("#1C221F"));
+    CHECK(everforest_slate.panel_bg == QColor("#222925"));
+    CHECK(everforest_slate.elevated_bg == QColor("#2B332E"));
+    CHECK(everforest_slate.border == QColor("#36403A"));
+    CHECK(everforest_slate.text_primary == QColor("#ECE8DF"));
+    CHECK(everforest_slate.accent == QColor("#5AC49A"));
+    CHECK(everforest_slate.node_selected == QColor("#F8F5EC"));
+
+    const auto& drafting_vellum = themes[11];
+    CHECK(drafting_vellum.name == "Drafting Vellum");
+    CHECK_FALSE(drafting_vellum.is_dark);
+    CHECK(drafting_vellum.canvas_bg == QColor("#F2F0EA"));
+    CHECK(drafting_vellum.window_bg == QColor("#F9F8F4"));
+    CHECK(drafting_vellum.panel_bg == QColor("#EDEBE4"));
+    CHECK(drafting_vellum.elevated_bg == QColor("#FFFFFF"));
+    CHECK(drafting_vellum.border == QColor("#D5D1C6"));
+    CHECK(drafting_vellum.text_primary == QColor("#181B22"));
+    CHECK(drafting_vellum.accent == QColor("#1B62C2"));
+    CHECK(drafting_vellum.node_selected == QColor("#12151C"));
+
     for (const auto& t : themes) {
         CHECK(t.selection_bg.isValid());
         CHECK(t.badge_bg.isValid());
@@ -251,6 +300,10 @@ TEST_CASE("Built-in themes match design tokens and polarity", "[theme]") {
     CHECK(ThemePalette::fromBuiltIn(BuiltInTheme::MonokaiCarbon).name == "Monokai Carbon");
     CHECK(ThemePalette::fromBuiltIn(BuiltInTheme::SolarizedPaper).name == "Solarized Paper");
     CHECK(ThemePalette::fromBuiltIn(BuiltInTheme::ArcticMist).name == "Arctic Mist");
+    CHECK(ThemePalette::fromBuiltIn(BuiltInTheme::GraphiteStudio).name == "Graphite Studio");
+    CHECK(ThemePalette::fromBuiltIn(BuiltInTheme::InkwellDusk).name == "Inkwell Dusk");
+    CHECK(ThemePalette::fromBuiltIn(BuiltInTheme::EverforestSlate).name == "Everforest Slate");
+    CHECK(ThemePalette::fromBuiltIn(BuiltInTheme::DraftingVellum).name == "Drafting Vellum");
 }
 
 TEST_CASE("ThemePalette JSON serialization round-trips and validates strictly", "[theme]") {

@@ -1249,6 +1249,11 @@ TEST_CASE("AppPreferences persists settings round-trip in isolated QSettings", "
     const auto loaded = wiki::ui::settings::loadAppPreferences();
 
     CHECK(loaded.theme_index == 4);
+
+    saved.theme_index = static_cast<int>(wiki::ui::theme::kBuiltInThemeCount) - 1;
+    wiki::ui::settings::saveAppPreferences(saved);
+    const auto loaded_latest = wiki::ui::settings::loadAppPreferences();
+    CHECK(loaded_latest.theme_index == static_cast<int>(wiki::ui::theme::kBuiltInThemeCount) - 1);
     CHECK(loaded.custom_theme_path == QStringLiteral("/tmp/custom_theme.json"));
     CHECK_FALSE(loaded.glow_enabled);
     CHECK_THAT(loaded.glow_intensity, Catch::Matchers::WithinAbs(1.25, 0.01));
