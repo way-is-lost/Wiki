@@ -339,7 +339,7 @@ struct RacePanel::Impl {
     QWidget* buildActivePage(QWidget* parent) {
         auto* page = new QWidget(parent);
         auto* layout = new QVBoxLayout(page);
-        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setContentsMargins(10, 10, 10, 10);
         layout->setSpacing(8);
 
         auto* route_card = new QFrame(page);
@@ -420,7 +420,7 @@ struct RacePanel::Impl {
     QWidget* buildPostGamePage(QWidget* parent) {
         auto* page = new QWidget(parent);
         auto* layout = new QVBoxLayout(page);
-        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setContentsMargins(10, 10, 10, 10);
         layout->setSpacing(8);
 
         auto* summary_card = new QFrame(page);

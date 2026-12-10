@@ -368,7 +368,14 @@ void ensurePlainNewline(std::string& plain) {
     return false;
 }
 
-// Extracts [[Category:...]] anywhere in comment-stripped wikitext and strips them from body.
+[[nodiscard]] bool isMediaLinkTarget(std::string_view target_trimmed) noexcept {
+    return startsWithCaseInsensitive(target_trimmed, "file:") ||
+           startsWithCaseInsensitive(target_trimmed, "image:") ||
+           startsWithCaseInsensitive(target_trimmed, "media:");
+}
+
+// Extracts [[Category:...]] and strips [[File:...]]/[[Image:...]]/[[Media:...]]
+// anywhere in comment-stripped wikitext (including multi-line blocks) before line splitting.
 [[nodiscard]] std::string extractAndStripCategories(
     std::string_view cleaned_wikitext,
     std::vector<std::string>& out_categories) {
@@ -397,6 +404,11 @@ void ensurePlainNewline(std::string& plain) {
                         seen.insert(norm_cat).second) {
                         out_categories.push_back(std::move(norm_cat));
                     }
+                    pos = close + 2u;
+                    continue;
+                }
+                if (!trimmed.empty() && trimmed.front() != ':' &&
+                    isMediaLinkTarget(trimmed)) {
                     pos = close + 2u;
                     continue;
                 }
@@ -452,12 +464,6 @@ void ensurePlainNewline(std::string& plain) {
         }
     }
     return false;
-}
-
-[[nodiscard]] bool isMediaLinkTarget(std::string_view target_trimmed) noexcept {
-    return startsWithCaseInsensitive(target_trimmed, "file:") ||
-           startsWithCaseInsensitive(target_trimmed, "image:") ||
-           startsWithCaseInsensitive(target_trimmed, "media:");
 }
 
 [[nodiscard]] bool isFooterHeadingTitle(std::string_view heading_plain) {
@@ -2245,50 +2251,146 @@ ConvertedArticle convertSimpleWikiArticle(
             continue;
         }
 
-        // Top-level multi-line template block {{ ... }} starting on this line
-        if (trimmed.starts_with("{{") && !trimmed.starts_with("{{{")) {
-            // Reconstruct span in `body` from `lines[line_idx]` offset to handle multi-line templates!
-            const std::size_t body_offset =
-                static_cast<std::size_t>(trimmed.data() - body.data());
-            const std::size_t close_braces = findMatchingBraces(body, body_offset);
-            if (close_braces != std::string_view::npos) {
-                const std::string_view tmpl_inner =
-                    std::string_view(body).substr(body_offset + 2u, close_braces - (body_offset + 2u));
+        // Top-level leading & chained template blocks {{ ... }} (including {{Short}}{{Infobox ...}})
+        // and mid-line multi-line {{ ... }} spans across newlines.
+        {
+            std::string_view cur = trimmed;
+            bool consumed_any = false;
+            bool finished_line = false;
+
+            while (cur.starts_with("{{") && !cur.starts_with("{{{")) {
+                const std::size_t body_offset =
+                    static_cast<std::size_t>(cur.data() - body.data());
+                const std::size_t close_braces = findMatchingBraces(body, body_offset);
+                if (close_braces == std::string_view::npos) {
+                    break;
+                }
+                const std::string_view tmpl_inner = std::string_view(body).substr(
+                    body_offset + 2u, close_braces - (body_offset + 2u));
                 const std::string_view rest_of_body =
                     std::string_view(body).substr(close_braces + 2u);
                 const std::size_t next_nl = rest_of_body.find('\n');
                 const std::string_view rest_of_line =
-                    (next_nl == std::string_view::npos) ? rest_of_body : rest_of_body.substr(0u, next_nl);
+                    (next_nl == std::string_view::npos)
+                        ? rest_of_body
+                        : rest_of_body.substr(0u, next_nl);
+                const std::string_view rest_trimmed = trimAscii(rest_of_line);
                 const bool spans_multiple_lines = tmpl_inner.contains('\n');
-                const bool alone_on_line = spans_multiple_lines || trimAscii(rest_of_line).empty();
+                const bool chained_template =
+                    rest_trimmed.starts_with("{{") && !rest_trimmed.starts_with("{{{");
+                const bool alone_on_line = spans_multiple_lines || rest_trimmed.empty();
 
-                if (spans_multiple_lines || alone_on_line) {
-                    closeParagraph();
-                    closeListsTo(0u);
-                    renderTemplate(tmpl_inner, ctx, ctx.html, ctx.plain, true, 0);
-                    if (ctx.stop_links) {
+                if (!spans_multiple_lines && !alone_on_line && !chained_template) {
+                    break;
+                }
+
+                closeParagraph();
+                closeListsTo(0u);
+                renderTemplate(tmpl_inner, ctx, ctx.html, ctx.plain, true, 0);
+                consumed_any = true;
+                if (ctx.stop_links) {
+                    finished_line = true;
+                    break;
+                }
+
+                const char* close_end_ptr = body.data() + close_braces + 2u;
+                while (line_idx < lines.size() &&
+                       (lines[line_idx].data() + lines[line_idx].size()) <= close_end_ptr) {
+                    ++line_idx;
+                }
+                if (line_idx < lines.size() && lines[line_idx].data() < close_end_ptr) {
+                    const std::size_t consumed =
+                        static_cast<std::size_t>(close_end_ptr - lines[line_idx].data());
+                    cur = trimAscii(
+                        lines[line_idx].substr(std::min(consumed, lines[line_idx].size())));
+                    if (cur.empty()) {
+                        ++line_idx;
+                        finished_line = true;
                         break;
                     }
-                    // Advance line_idx past `close_braces + 2u`
+                } else {
+                    finished_line = true;
+                    break;
+                }
+            }
+
+            if (ctx.stop_links) {
+                break;
+            }
+            if (finished_line) {
+                continue;
+            }
+            if (consumed_any && !cur.empty()) {
+                in_paragraph = true;
+                renderInlineWikitext(cur, ctx, para_html, para_plain);
+                if (ctx.stop_links) {
+                    break;
+                }
+                ++line_idx;
+                continue;
+            }
+
+            // Check for a mid-line {{ ... }} that spans across a newline.
+            std::size_t search_pos = 0u;
+            bool handled_midline_multiline = false;
+            while (search_pos < cur.size()) {
+                const std::size_t rel_open = cur.find("{{", search_pos);
+                if (rel_open == std::string_view::npos) {
+                    break;
+                }
+                if (rel_open + 2u < cur.size() && cur[rel_open + 2u] == '{') {
+                    search_pos = rel_open + 3u;
+                    continue;
+                }
+                const std::size_t body_offset =
+                    static_cast<std::size_t>(cur.data() + rel_open - body.data());
+                const std::size_t line_end_offset =
+                    static_cast<std::size_t>(cur.data() + cur.size() - body.data());
+                const std::size_t close_braces = findMatchingBraces(body, body_offset);
+                if (close_braces != std::string_view::npos && close_braces >= line_end_offset) {
+                    const std::string_view prefix = trimAscii(cur.substr(0u, rel_open));
+                    if (!prefix.empty()) {
+                        closeListsTo(0u);
+                        if (!in_paragraph) {
+                            in_paragraph = true;
+                        } else {
+                            para_html.push_back(' ');
+                            appendPlainTextWord(para_plain, " ");
+                        }
+                        renderInlineWikitext(prefix, ctx, para_html, para_plain);
+                    }
+                    closeParagraph();
+                    closeListsTo(0u);
+                    const std::string_view tmpl_inner = std::string_view(body).substr(
+                        body_offset + 2u, close_braces - (body_offset + 2u));
+                    renderTemplate(tmpl_inner, ctx, ctx.html, ctx.plain, true, 0);
+
                     const char* close_end_ptr = body.data() + close_braces + 2u;
                     while (line_idx < lines.size() &&
                            (lines[line_idx].data() + lines[line_idx].size()) <= close_end_ptr) {
                         ++line_idx;
                     }
-                    // If trailing inline content exists on the closing line, process only that suffix.
                     if (line_idx < lines.size() && lines[line_idx].data() < close_end_ptr) {
                         const std::size_t consumed =
                             static_cast<std::size_t>(close_end_ptr - lines[line_idx].data());
-                        const std::string_view tail =
-                            trimAscii(lines[line_idx].substr(std::min(consumed, lines[line_idx].size())));
-                        if (!tail.empty()) {
+                        const std::string_view tail = trimAscii(
+                            lines[line_idx].substr(std::min(consumed, lines[line_idx].size())));
+                        if (!tail.empty() && !ctx.stop_links) {
                             in_paragraph = true;
                             renderInlineWikitext(tail, ctx, para_html, para_plain);
                         }
                         ++line_idx;
                     }
-                    continue;
+                    handled_midline_multiline = true;
+                    break;
                 }
+                search_pos = rel_open + 2u;
+            }
+            if (ctx.stop_links) {
+                break;
+            }
+            if (handled_midline_multiline) {
+                continue;
             }
         }
 

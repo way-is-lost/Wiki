@@ -799,3 +799,55 @@ Everything connects to [[Atom]].
     REQUIRE(qphys_docs.has_value());
     CHECK(qphys_docs->size() == 2u);
 }
+
+TEST_CASE("Wikitext converter strips multi-line File links and chained/mid-line templates", "[etl][wikitext]") {
+    const std::unordered_map<std::string, wiki::core::DocId> lookup = {
+        {"China", 1u},
+        {"Taiwan", 2u},
+    };
+    const wiki::etl::RedirectResolver resolver{
+        .resolve_target = [&](std::string_view title) -> wiki::core::DocId {
+            const auto it = lookup.find(std::string(title));
+            return (it != lookup.end()) ? it->second : wiki::core::kInvalidDocId;
+        },
+    };
+
+    SECTION("Multi-line File/Image links with nested wikilinks are stripped cleanly") {
+        constexpr std::string_view kRaw =
+            "Lead sentence.\n"
+            "[[File:Example map.png|thumb|300px|\n"
+            "Caption referencing [[China]]\n"
+            "]]\n"
+            "Second paragraph.\n";
+        const auto art = wiki::etl::convertSimpleWikiArticle("Test", kRaw, resolver);
+        CHECK_FALSE(art.html_body.contains("[[File:"));
+        CHECK_FALSE(art.html_body.contains("]]"));
+        CHECK(art.html_body.contains("Lead sentence."));
+        CHECK(art.html_body.contains("Second paragraph."));
+    }
+
+    SECTION("Chained leading template followed by multi-line Infobox renders cleanly") {
+        constexpr std::string_view kRaw =
+            "{{About|the PRC|the ROC|Taiwan}}{{Infobox country\n"
+            "| conventional_long_name = People's Republic of China\n"
+            "| capital = Beijing\n"
+            "}}\n"
+            "The '''People's Republic of China''' (PRC) is a country in East Asia.\n";
+        const auto art = wiki::etl::convertSimpleWikiArticle(
+            "People's Republic of China", kRaw, resolver);
+        CHECK_FALSE(art.html_body.contains("{{Infobox"));
+        CHECK(art.html_body.contains("<table class=\"infobox\">"));
+        CHECK(art.html_body.contains("(PRC) is a country in East Asia."));
+    }
+
+    SECTION("Mid-line multi-line template is consumed without leaking braces") {
+        constexpr std::string_view kRaw =
+            "Between 40 and 31 BC.{{decadebox BC|4\n"
+            "}}\n"
+            "Next paragraph.\n";
+        const auto art = wiki::etl::convertSimpleWikiArticle("40s BC", kRaw, resolver);
+        CHECK_FALSE(art.html_body.contains("{{"));
+        CHECK(art.html_body.contains("Between 40 and 31 BC."));
+        CHECK(art.html_body.contains("Next paragraph."));
+    }
+}

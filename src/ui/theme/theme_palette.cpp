@@ -178,8 +178,8 @@ QToolBar {
     background-color: {{panel_bg}};
     border: none;
     border-bottom: 1px solid {{border}};
-    spacing: 4px;
-    padding: 5px 10px;
+    spacing: 8px;
+    padding: 6px 10px;
 }
 
 QToolBar::separator {
@@ -321,7 +321,9 @@ QToolButton[shellToggle="true"] {
     color: {{text_secondary}};
     border: 1px solid transparent;
     border-radius: 5px;
-    padding: 4px 7px;
+    padding: 4px 6px;
+    min-width: 24px;
+    min-height: 24px;
 }
 
 QToolButton[shellToggle="true"]:hover {
@@ -331,13 +333,13 @@ QToolButton[shellToggle="true"]:hover {
 }
 
 QToolButton[shellToggle="true"]:checked {
-    background-color: {{hover_bg}};
+    background-color: transparent;
     color: {{text_primary}};
     border: 1px solid transparent;
 }
 
 QToolButton[shellToggle="true"]:checked:hover {
-    background-color: {{selection_bg}};
+    background-color: {{hover_bg}};
     color: {{text_primary}};
     border: 1px solid transparent;
 }
@@ -355,7 +357,7 @@ QPushButton[segment="true"] {
     color: {{text_secondary}};
     border: 1px solid transparent;
     border-radius: 4px;
-    padding: 4px 10px;
+    padding: 3px 10px;
     font-weight: 500;
 }
 
@@ -432,7 +434,7 @@ QComboBox::drop-down {
     subcontrol-origin: padding;
     subcontrol-position: top right;
     width: 24px;
-    border-left: 1px solid {{subtle_divider}};
+    border: none;
     background-color: transparent;
     border-top-right-radius: 4px;
     border-bottom-right-radius: 4px;
@@ -455,7 +457,7 @@ QComboBox QAbstractItemView {
     background-color: {{elevated_bg}};
     color: {{text_primary}};
     border: 1px solid {{border_strong}};
-    border-radius: 5px;
+    border-radius: 0px;
     selection-background-color: {{selection_bg}};
     selection-color: {{text_primary}};
     outline: 0;
@@ -464,6 +466,7 @@ QComboBox QAbstractItemView {
 
 QComboBox QAbstractItemView::item {
     padding: 5px 8px;
+    border-radius: 3px;
 }
 
 QComboBox QAbstractItemView::item:selected {
@@ -651,6 +654,10 @@ QTabWidget::pane {
     top: 0px;
 }
 
+QTabWidget::tab-bar {
+    left: 6px;
+}
+
 QTabBar {
     background-color: {{panel_bg}};
     border: none;
@@ -662,7 +669,7 @@ QTabBar::tab {
     border: none;
     border-bottom: 2px solid transparent;
     border-radius: 0px;
-    padding: 7px 12px;
+    padding: 8px 12px;
     margin-right: 2px;
 }
 
@@ -700,7 +707,7 @@ QHeaderView::section {
     color: {{text_secondary}};
     border: none;
     border-bottom: 1px solid {{border}};
-    border-right: 1px solid {{subtle_divider}};
+    border-right: none;
     padding: 5px 8px;
     font-weight: 600;
 }
@@ -710,7 +717,7 @@ QTextBrowser {
     color: {{text_primary}};
     border: none;
     border-radius: 0px;
-    padding: 10px 14px;
+    padding: 0px;
     selection-background-color: {{selection_bg}};
     selection-color: {{text_primary}};
 }
@@ -807,12 +814,33 @@ QFrame[card="true"] {
 
 QFrame[hud="true"] {
     background-color: {{hud_bg}};
-    border: 1px solid {{border_strong}};
-    border-radius: 7px;
+    border: 1px solid {{border}};
+    border-radius: 8px;
 }
 
 QFrame[hud="true"] QLabel {
     background-color: transparent;
+}
+
+QFrame[hud="true"] QFrame[segmented="true"] {
+    background-color: transparent;
+    border: none;
+    padding: 0px;
+}
+
+QFrame[hud="true"] QToolButton {
+    padding: 4px 9px;
+}
+
+QFrame[hud="true"] QToolButton:checked {
+    background-color: {{elevated_bg}};
+    color: {{text_primary}};
+    border: 1px solid {{border}};
+}
+
+QFrame[hud="true"] QToolButton:checked:hover {
+    background-color: {{hover_bg}};
+    border: 1px solid {{border_strong}};
 }
 
 QFrame[frameShape="4"],
@@ -873,7 +901,7 @@ body {
     line-height: 1.65;
     color: {{text_primary}};
     background-color: {{window_bg}};
-    margin: 18px 22px;
+    margin: 12px 16px 20px 16px;
 }
 
 .article-wrap {

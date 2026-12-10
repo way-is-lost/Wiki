@@ -921,6 +921,21 @@ TEST_CASE("ControlSidebar unifies search/leaderboard stack, humanizes filters, a
     }
     REQUIRE(leaderboard != nullptr);
     REQUIRE(leaderboard->model() != nullptr);
+    CHECK_FALSE(leaderboard->showGrid());
+    CHECK(dynamic_cast<wiki::ui::theme::ThemedHeaderView*>(leaderboard->horizontalHeader()) !=
+          nullptr);
+
+    // Search input uses a custom themed trailing clear QAction instead of native Fusion clear button.
+    CHECK_FALSE(search_edit->isClearButtonEnabled());
+    QAction* search_clear_act = nullptr;
+    for (QAction* act : search_edit->actions()) {
+        if (act->toolTip() == QStringLiteral("Clear")) {
+            search_clear_act = act;
+            break;
+        }
+    }
+    REQUIRE(search_clear_act != nullptr);
+    CHECK_FALSE(search_clear_act->isVisible());
 
     auto* search_results = search_tab->findChild<QListWidget*>();
     REQUIRE(search_results != nullptr);
@@ -930,11 +945,16 @@ TEST_CASE("ControlSidebar unifies search/leaderboard stack, humanizes filters, a
     CHECK(search_stack->currentWidget()->findChild<QTableView*>() == leaderboard);
 
     search_edit->setText(QStringLiteral("Gamma"));
+    CHECK(search_clear_act->isVisible());
     REQUIRE(waitUntil([&]() {
         return search_stack->currentWidget()->findChild<QListWidget*>() == search_results &&
                search_results->count() >= 1;
     }));
     CHECK(search_results->item(0)->text() == QStringLiteral("Gamma Quantum"));
+
+    search_clear_act->trigger();
+    CHECK(search_edit->text().isEmpty());
+    CHECK_FALSE(search_clear_act->isVisible());
 
     fts_btn->click();
     search_edit->setText(QStringLiteral("entanglement"));
@@ -1365,7 +1385,7 @@ TEST_CASE("MainWindow loads dataset, collapses reader by default, drives floatin
     CHECK_FALSE(spring_btn->isVisibleTo(&window));
 
     // Clicking Local Ego without a selected node must stay in GlobalMap, keep Spring hidden,
-    // and show a status bar hint.
+    // show a status bar hint, and show a non-blocking inline notice banner (no modal popup).
     viewport->setSelectedNode(wiki::core::kInvalidDocId, false);
     ego_btn->click();
     CHECK(viewport->viewMode() == wiki::ui::graph::ViewMode::GlobalMap);
@@ -1374,6 +1394,20 @@ TEST_CASE("MainWindow loads dataset, collapses reader by default, drives floatin
     CHECK_FALSE(spring_btn->isEnabled());
     CHECK_FALSE(spring_btn->isVisibleTo(&window));
     CHECK(window.statusBar()->currentMessage().contains(QStringLiteral("Select an article node")));
+    QLabel* ego_notice_label = nullptr;
+    for (QLabel* lbl : window.findChildren<QLabel*>()) {
+        if (lbl->text().contains(QStringLiteral("Select an article to inspect Local Ego View"))) {
+            ego_notice_label = lbl;
+            break;
+        }
+    }
+    REQUIRE(ego_notice_label != nullptr);
+    CHECK(ego_notice_label->isVisibleTo(&window));
+    auto* notice_dismiss_btn =
+        findButtonByText<QToolButton>(*ego_notice_label->parentWidget(), QStringLiteral("Dismiss"));
+    REQUIRE(notice_dismiss_btn != nullptr);
+    notice_dismiss_btn->click();
+    CHECK_FALSE(ego_notice_label->isVisibleTo(&window));
 
     // Select a node before activating Local Ego View.
     viewport->setSelectedNode(0u, false);

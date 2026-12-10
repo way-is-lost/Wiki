@@ -39,6 +39,7 @@
 #include <QStatusBar>
 #include <QString>
 #include <QStyleHints>
+#include <QTimer>
 #include <QToolBar>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -188,6 +189,7 @@ struct MainWindow::Impl {
         None = 0,
         HopDistance = 1,
         ShortestPath = 2,
+        Notice = 3,
     };
 
     theme::BundledFonts fonts;
@@ -210,6 +212,8 @@ struct MainWindow::Impl {
     std::vector<core::DocId> active_shortest_path;
     core::DocId hop_source_id = core::kInvalidDocId;
     BannerMode banner_mode = BannerMode::None;
+    QString transient_notice_text;
+    QTimer* notice_timer = nullptr;
 
     // Splitter & left stack
     QSplitter* splitter = nullptr;
@@ -297,6 +301,13 @@ struct MainWindow::Impl {
         owner->setCentralWidget(splitter);
         owner->statusBar()->showMessage(QStringLiteral("Ready"));
 
+        notice_timer = new QTimer(owner);
+        notice_timer->setSingleShot(true);
+        QObject::connect(notice_timer, &QTimer::timeout, owner, [this]() {
+            transient_notice_text.clear();
+            updateOverlayBanner();
+        });
+
         applyPreferencesToViewportAndControls();
         applySplitterLayout();
         wireSignals();
@@ -319,11 +330,13 @@ struct MainWindow::Impl {
             true,
             prefs.left_sidebar_visible);
         toggle_left_btn->setProperty("shellToggle", true);
+        toggle_left_btn->setFixedSize(28, 28);
         toggle_left_btn->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_B));
         toolbar->addWidget(toggle_left_btn);
 
         auto* mode_frame = new QFrame(toolbar);
         mode_frame->setProperty("segmented", true);
+        mode_frame->setMinimumHeight(28);
         auto* mode_layout = new QHBoxLayout(mode_frame);
         mode_layout->setContentsMargins(0, 0, 0, 0);
         mode_layout->setSpacing(2);
@@ -367,6 +380,7 @@ struct MainWindow::Impl {
             false,
             false,
             Qt::ToolButtonTextBesideIcon);
+        settings_btn->setMinimumHeight(28);
         settings_btn->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Comma));
         toolbar->addWidget(settings_btn);
 
@@ -377,6 +391,7 @@ struct MainWindow::Impl {
             true,
             prefs.right_reader_visible);
         toggle_right_btn->setProperty("shellToggle", true);
+        toggle_right_btn->setFixedSize(28, 28);
         toggle_right_btn->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Backslash));
         toolbar->addWidget(toggle_right_btn);
     }
@@ -418,8 +433,8 @@ struct MainWindow::Impl {
         top_right_hud->setProperty("hud", true);
         top_right_hud->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Maximum);
         auto* hud_layout = new QHBoxLayout(top_right_hud);
-        hud_layout->setContentsMargins(6, 5, 6, 5);
-        hud_layout->setSpacing(6);
+        hud_layout->setContentsMargins(5, 4, 5, 4);
+        hud_layout->setSpacing(5);
 
         auto* view_seg_frame = new QFrame(top_right_hud);
         view_seg_frame->setProperty("segmented", true);
@@ -484,7 +499,13 @@ struct MainWindow::Impl {
             Qt::ToolButtonTextBesideIcon,
             kHudIconPx);
 
+        auto* hud_sep = new QFrame(top_right_hud);
+        hud_sep->setFrameShape(QFrame::VLine);
+        hud_sep->setFrameShadow(QFrame::Plain);
+        hud_sep->setFixedSize(1, 16);
+
         hud_layout->addWidget(view_seg_frame);
+        hud_layout->addWidget(hud_sep);
         hud_layout->addWidget(ego_spring_btn);
         hud_layout->addWidget(labels_btn);
         hud_layout->addWidget(reset_view_btn);
@@ -631,6 +652,12 @@ struct MainWindow::Impl {
                 if (control_sidebar != nullptr) {
                     control_sidebar->clearShortestPath();
                 }
+            } else if (banner_mode == BannerMode::Notice) {
+                transient_notice_text.clear();
+                if (notice_timer != nullptr) {
+                    notice_timer->stop();
+                }
+                updateOverlayBanner();
             }
         });
 
@@ -648,6 +675,7 @@ struct MainWindow::Impl {
             if (settings_dialog != nullptr) {
                 settings_dialog->syncPreferences(prefs);
             }
+            refreshToggleIcons();
             persistPreferences();
         });
 
@@ -698,9 +726,12 @@ struct MainWindow::Impl {
                     "Select an article node on the graph or via the sidebar before "
                     "switching to Local Ego View.");
                 owner->statusBar()->showMessage(hint, 5000);
-                if (owner->isVisible()) {
-                    QMessageBox::information(owner, QStringLiteral("Local Ego View"), hint);
+                transient_notice_text =
+                    QStringLiteral("Select an article to inspect Local Ego View");
+                if (notice_timer != nullptr) {
+                    notice_timer->start(4500);
                 }
+                updateOverlayBanner();
                 updateOverlayLegend();
                 return;
             }
@@ -715,6 +746,7 @@ struct MainWindow::Impl {
                     const QSignalBlocker spring_blocker(ego_spring_btn);
                     ego_spring_btn->setChecked(viewport->egoSpringEnabled());
                 }
+                refreshToggleIcons();
             }
             if (center_stage != nullptr) {
                 center_stage->repositionOverlayWidgets();
@@ -726,6 +758,7 @@ struct MainWindow::Impl {
             if (viewport != nullptr) {
                 viewport->setEgoSpringEnabled(enabled);
             }
+            refreshToggleIcons();
             updateOverlayLegend();
         });
 
@@ -1364,6 +1397,13 @@ struct MainWindow::Impl {
         if (!store.isLoaded() || !store.graph().validDoc(doc_id)) {
             return;
         }
+        if (!transient_notice_text.isEmpty()) {
+            transient_notice_text.clear();
+            if (notice_timer != nullptr) {
+                notice_timer->stop();
+            }
+            updateOverlayBanner();
+        }
         const auto& graph = store.graph();
         const auto& meta = graph.meta(doc_id);
 
@@ -1430,6 +1470,7 @@ struct MainWindow::Impl {
             const QSignalBlocker blocker(toggle_left_btn);
             toggle_left_btn->setChecked(visible);
         }
+        refreshToggleIcons();
         if (splitter == nullptr) {
             return;
         }
@@ -1475,6 +1516,7 @@ struct MainWindow::Impl {
             const QSignalBlocker blocker(toggle_right_btn);
             toggle_right_btn->setChecked(visible);
         }
+        refreshToggleIcons();
         if (splitter == nullptr) {
             return;
         }
@@ -1538,20 +1580,38 @@ struct MainWindow::Impl {
             const QSignalBlocker blocker(toggle_right_btn);
             toggle_right_btn->setChecked(prefs.right_reader_visible);
         }
+        refreshToggleIcons();
+    }
+
+    void refreshToggleIcons() {
+        const QColor fg = palette.text_primary;
+        const QColor muted = palette.text_muted;
+        const QColor secondary = palette.text_secondary;
+        const QColor accent = palette.accent;
+
+        if (toggle_left_btn != nullptr) {
+            toggle_left_btn->setIcon(theme::IconLoader::tintedIcon(
+                "panel-left", toggle_left_btn->isChecked() ? fg : muted, kToolbarIconPx));
+        }
+        if (toggle_right_btn != nullptr) {
+            toggle_right_btn->setIcon(theme::IconLoader::tintedIcon(
+                "panel-right", toggle_right_btn->isChecked() ? fg : muted, kToolbarIconPx));
+        }
+        if (ego_spring_btn != nullptr) {
+            ego_spring_btn->setIcon(theme::IconLoader::tintedIcon(
+                "atom", ego_spring_btn->isChecked() ? accent : secondary, kHudIconPx));
+        }
+        if (labels_btn != nullptr) {
+            labels_btn->setIcon(theme::IconLoader::tintedIcon(
+                "tag", labels_btn->isChecked() ? accent : secondary, kHudIconPx));
+        }
     }
 
     void refreshThemeIcons() {
         const QColor fg = palette.text_primary;
         const QColor secondary = palette.text_secondary;
 
-        if (toggle_left_btn != nullptr) {
-            toggle_left_btn->setIcon(
-                theme::IconLoader::tintedIcon("panel-left", fg, kToolbarIconPx));
-        }
-        if (toggle_right_btn != nullptr) {
-            toggle_right_btn->setIcon(
-                theme::IconLoader::tintedIcon("panel-right", fg, kToolbarIconPx));
-        }
+        refreshToggleIcons();
         if (explore_mode_btn != nullptr) {
             explore_mode_btn->setIcon(
                 theme::IconLoader::tintedIcon("compass", fg, kToolbarIconPx));
@@ -1563,12 +1623,6 @@ struct MainWindow::Impl {
         if (settings_btn != nullptr) {
             settings_btn->setIcon(
                 theme::IconLoader::tintedIcon("settings", fg, kToolbarIconPx));
-        }
-        if (ego_spring_btn != nullptr) {
-            ego_spring_btn->setIcon(theme::IconLoader::tintedIcon("atom", fg, kHudIconPx));
-        }
-        if (labels_btn != nullptr) {
-            labels_btn->setIcon(theme::IconLoader::tintedIcon("tag", fg, kHudIconPx));
         }
         if (reset_view_btn != nullptr) {
             reset_view_btn->setIcon(theme::IconLoader::tintedIcon("rotate-ccw", fg, kHudIconPx));
@@ -1585,7 +1639,19 @@ struct MainWindow::Impl {
         const bool race_active =
             race_panel != nullptr && race_panel->state() == race::RaceState::Active;
         if (race_active || !store.isLoaded()) {
-            banner_mode = BannerMode::None;
+            if (!transient_notice_text.isEmpty()) {
+            banner_mode = BannerMode::Notice;
+            banner_label->setText(transient_notice_text);
+            banner_close_btn->setText(QStringLiteral("Dismiss"));
+            banner_close_btn->setToolTip(QStringLiteral("Dismiss notice"));
+            top_center_banner->setVisible(true);
+            if (center_stage != nullptr) {
+                center_stage->repositionOverlayWidgets();
+            }
+            return;
+        }
+
+        banner_mode = BannerMode::None;
             top_center_banner->setVisible(false);
             if (center_stage != nullptr) {
                 center_stage->repositionOverlayWidgets();
@@ -1627,6 +1693,18 @@ struct MainWindow::Impl {
                     .arg(hops == 1u ? QStringLiteral("hop") : QStringLiteral("hops")));
             banner_close_btn->setText(QStringLiteral("Clear"));
             banner_close_btn->setToolTip(QStringLiteral("Clear highlighted shortest path"));
+            top_center_banner->setVisible(true);
+            if (center_stage != nullptr) {
+                center_stage->repositionOverlayWidgets();
+            }
+            return;
+        }
+
+        if (!transient_notice_text.isEmpty()) {
+            banner_mode = BannerMode::Notice;
+            banner_label->setText(transient_notice_text);
+            banner_close_btn->setText(QStringLiteral("Dismiss"));
+            banner_close_btn->setToolTip(QStringLiteral("Dismiss notice"));
             top_center_banner->setVisible(true);
             if (center_stage != nullptr) {
                 center_stage->repositionOverlayWidgets();

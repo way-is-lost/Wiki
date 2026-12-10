@@ -1064,8 +1064,13 @@ struct ArticleReader::Impl {
 
     void buildUi() {
         auto* root = new QVBoxLayout(owner);
-        root->setContentsMargins(10, 8, 10, 10);
-        root->setSpacing(8);
+        root->setContentsMargins(0, 0, 0, 0);
+        root->setSpacing(0);
+
+        auto* top_chrome = new QWidget(owner);
+        auto* top_chrome_layout = new QVBoxLayout(top_chrome);
+        top_chrome_layout->setContentsMargins(10, 8, 10, 8);
+        top_chrome_layout->setSpacing(6);
 
         auto* toolbar_layout = new ReaderToolbarLayout();
 
@@ -1135,11 +1140,11 @@ struct ArticleReader::Impl {
         zoom_layout->addWidget(zoom_in_btn);
         toolbar_layout->addWidget(zoom_group);
 
-        root->addLayout(toolbar_layout);
+        top_chrome_layout->addLayout(toolbar_layout);
 
         auto* header_layout = new QVBoxLayout();
-        header_layout->setContentsMargins(2, 2, 2, 2);
-        header_layout->setSpacing(4);
+        header_layout->setContentsMargins(2, 0, 2, 0);
+        header_layout->setSpacing(3);
 
         title_label = new QLabel(owner);
         title_label->setWordWrap(true);
@@ -1157,7 +1162,14 @@ struct ArticleReader::Impl {
         meta_label->setVisible(false);
         header_layout->addWidget(meta_label);
 
-        root->addLayout(header_layout);
+        top_chrome_layout->addLayout(header_layout);
+        root->addWidget(top_chrome);
+
+        auto* header_divider = new QFrame(owner);
+        header_divider->setFrameShape(QFrame::HLine);
+        header_divider->setFrameShadow(QFrame::Plain);
+        header_divider->setFixedHeight(1);
+        root->addWidget(header_divider);
 
         content_stack = new QStackedWidget(owner);
 

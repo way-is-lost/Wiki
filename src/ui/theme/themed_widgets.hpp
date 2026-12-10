@@ -1,9 +1,14 @@
 #pragma once
 
 #include <QAbstractItemView>
+#include <QAction>
 #include <QCheckBox>
 #include <QColor>
 #include <QComboBox>
+#include <QFont>
+#include <QFrame>
+#include <QHeaderView>
+#include <QLineEdit>
 #include <QListView>
 #include <QPaintEvent>
 #include <QPainter>
@@ -14,6 +19,7 @@
 #include <QStyle>
 #include <QStyleOptionButton>
 #include <QStyleOptionComboBox>
+#include <QStyleOptionHeader>
 
 namespace wiki::ui::theme {
 
@@ -36,6 +42,12 @@ public:
         if (QAbstractItemView* popup_view = view(); popup_view != nullptr) {
             if (auto* list_view = qobject_cast<QListView*>(popup_view); list_view != nullptr) {
                 list_view->setUniformItemSizes(true);
+            }
+            popup_view->setFrameShape(QFrame::NoFrame);
+            if (auto* container_frame = qobject_cast<QFrame*>(popup_view->parentWidget());
+                container_frame != nullptr) {
+                container_frame->setFrameShape(QFrame::NoFrame);
+                container_frame->setContentsMargins(0, 0, 0, 0);
             }
             popup_view->style()->unpolish(popup_view);
             popup_view->style()->polish(popup_view);
@@ -166,5 +178,128 @@ private:
     QColor check_color_;
     QColor disabled_check_color_;
 };
+
+/**
+ * @brief QHeaderView subclass that paints clean section labels and a crisp
+ *        stroked sort chevron with explicit reserved space (zero text overlap).
+ */
+class ThemedHeaderView : public QHeaderView {
+public:
+    explicit ThemedHeaderView(Qt::Orientation orientation, QWidget* parent = nullptr)
+        : QHeaderView(orientation, parent) {}
+
+    void setSortIndicatorColors(const QColor& active_color,
+                                const QColor& text_color) noexcept {
+        active_color_ = active_color;
+        text_color_ = text_color;
+        if (viewport() != nullptr) {
+            viewport()->update();
+        }
+    }
+
+protected:
+    void paintSection(QPainter* painter, const QRect& rect, int logicalIndex) const override {
+        if (painter == nullptr || !rect.isValid()) {
+            return;
+        }
+
+        painter->save();
+        QStyleOptionHeader opt;
+        initStyleOption(&opt);
+        opt.rect = rect;
+        opt.section = logicalIndex;
+        opt.text.clear();
+        opt.sortIndicator = QStyleOptionHeader::None;
+        style()->drawControl(QStyle::CE_HeaderSection, &opt, painter, this);
+
+        const bool is_sorted =
+            isSortIndicatorShown() && (sortIndicatorSection() == logicalIndex);
+
+        if (model() != nullptr) {
+            const QString title =
+                model()->headerData(logicalIndex, orientation(), Qt::DisplayRole).toString();
+            const QVariant align_var =
+                model()->headerData(logicalIndex, orientation(), Qt::TextAlignmentRole);
+            const Qt::Alignment align =
+                align_var.isValid()
+                    ? static_cast<Qt::Alignment>(align_var.toInt())
+                    : Qt::Alignment(Qt::AlignLeft | Qt::AlignVCenter);
+
+            const int right_inset = is_sorted ? 22 : 8;
+            const QRect text_rect = rect.adjusted(8, 0, -right_inset, 0);
+            if (text_rect.isValid()) {
+                QFont hdr_font = font();
+                hdr_font.setWeight(QFont::DemiBold);
+                const QColor label_color =
+                    is_sorted
+                        ? (palette().color(QPalette::Active, QPalette::Text))
+                        : (text_color_.isValid()
+                               ? text_color_
+                               : palette().color(QPalette::Active, QPalette::PlaceholderText));
+                painter->setFont(hdr_font);
+                painter->setPen(label_color);
+                painter->drawText(text_rect, static_cast<int>(align), title);
+            }
+        }
+
+        if (is_sorted) {
+            const QColor chevron_color =
+                active_color_.isValid()
+                    ? active_color_
+                    : palette().color(QPalette::Active, QPalette::Link);
+            const qreal cx = static_cast<qreal>(rect.right()) - 10.0;
+            const qreal cy = static_cast<qreal>(rect.y()) +
+                             static_cast<qreal>(rect.height()) * 0.5;
+            const qreal half_w = 3.5;
+            const qreal half_h = 1.8;
+
+            QPainterPath path;
+            if (sortIndicatorOrder() == Qt::AscendingOrder) {
+                path.moveTo(cx - half_w, cy + half_h);
+                path.lineTo(cx, cy - half_h);
+                path.lineTo(cx + half_w, cy + half_h);
+            } else {
+                path.moveTo(cx - half_w, cy - half_h);
+                path.lineTo(cx, cy + half_h);
+                path.lineTo(cx + half_w, cy - half_h);
+            }
+
+            painter->setRenderHint(QPainter::Antialiasing, true);
+            const QPen pen(chevron_color, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+            painter->setPen(pen);
+            painter->setBrush(Qt::NoBrush);
+            painter->drawPath(path);
+        }
+
+        painter->restore();
+    }
+
+private:
+    QColor active_color_;
+    QColor text_color_;
+};
+
+/**
+ * @brief Installs a theme-tinted trailing clear QAction on a QLineEdit in place
+ *        of Qt Fusion's native clear button.
+ */
+[[nodiscard]] inline QAction* installThemedClearAction(QLineEdit* edit, QObject* owner) {
+    if (edit == nullptr) {
+        return nullptr;
+    }
+    edit->setClearButtonEnabled(false);
+    QAction* clear_act = edit->addAction(QIcon(), QLineEdit::TrailingPosition);
+    clear_act->setToolTip(QStringLiteral("Clear"));
+    clear_act->setVisible(!edit->text().isEmpty());
+
+    QObject::connect(edit, &QLineEdit::textChanged, owner, [clear_act](const QString& text) {
+        clear_act->setVisible(!text.isEmpty());
+    });
+    QObject::connect(clear_act, &QAction::triggered, owner, [edit]() {
+        edit->clear();
+        edit->setFocus();
+    });
+    return clear_act;
+}
 
 }  // namespace wiki::ui::theme
