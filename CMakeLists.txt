@@ -310,6 +310,7 @@ if(TARGET wiki_storage AND TARGET wiki_theme AND EXISTS "${CMAKE_CURRENT_SOURCE_
     add_library(wiki_ui_components STATIC
         src/ui/graph/spatial_index.hpp
         src/ui/graph/spatial_index.cpp
+        src/ui/graph/touchpad_pan_backend.hpp
         src/ui/graph/graph_viewport.hpp
         src/ui/graph/graph_viewport.cpp
         src/ui/reader/article_reader.hpp
@@ -338,6 +339,12 @@ if(TARGET wiki_storage AND TARGET wiki_theme AND EXISTS "${CMAKE_CURRENT_SOURCE_
             Qt6::Concurrent
             nlohmann_json::nlohmann_json
     )
+    if(WIN32)
+        target_sources(wiki_ui_components PRIVATE src/ui/graph/touchpad_pan_backend_win.cpp)
+        target_link_libraries(wiki_ui_components PRIVATE ole32)
+    else()
+        target_sources(wiki_ui_components PRIVATE src/ui/graph/touchpad_pan_backend_stub.cpp)
+    endif()
 
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/main.cpp")
         add_executable(wiki_app src/ui/main.cpp)

@@ -4,6 +4,7 @@
 #include "core/types.hpp"
 #include "ui/format_utils.hpp"
 #include "ui/graph/spatial_index.hpp"
+#include "ui/graph/touchpad_pan_backend.hpp"
 
 #include <QColor>
 #include <QEvent>
@@ -887,6 +888,7 @@ struct GraphViewport::Impl {
     bool wheel_stream_is_pan = false;
     bool wheel_stream_valid = false;
     QElapsedTimer wheel_stream_clock;
+    std::unique_ptr<TouchpadPanBackend> touchpad_backend;
     QString status_overlay_text;
 
     core::DocId selected_id = core::kInvalidDocId;
@@ -2726,9 +2728,27 @@ GraphViewport::GraphViewport(QWidget* parent)
         impl_->updateAnimTimerState();
         update();
     });
+
+    impl_->touchpad_backend = std::make_unique<TouchpadPanBackend>(
+        this,
+        [this](float dx_dip, float dy_dip) {
+            const float vw = static_cast<float>(std::max(width(), 1));
+            const float vh = static_cast<float>(std::max(height(), 1));
+            impl_->applyPanDelta(*this, dx_dip, dy_dip, false, vw, vh);
+        },
+        [this](const QPointF& local_pos, float scale_factor) {
+            const float vw = static_cast<float>(std::max(width(), 1));
+            const float vh = static_cast<float>(std::max(height(), 1));
+            impl_->applyCursorAnchoredZoom(local_pos, scale_factor, false, vw, vh);
+            update();
+        },
+        [this]() { return impl_->navigation_mode != NavigationMode::MouseWheelZoom; });
 }
 
 GraphViewport::~GraphViewport() {
+    if (impl_ != nullptr) {
+        impl_->touchpad_backend.reset();
+    }
     if (impl_ != nullptr && isValid() && context() != nullptr && context()->isValid()) {
         makeCurrent();
         impl_->destroyGlResources(*this);
@@ -3275,6 +3295,12 @@ NavigationMode GraphViewport::navigationMode() const noexcept {
 }
 
 bool GraphViewport::event(QEvent* event) {
+    if (event != nullptr &&
+        (event->type() == QEvent::Show || event->type() == QEvent::WinIdChange)) {
+        if (impl_->touchpad_backend != nullptr) {
+            impl_->touchpad_backend->ensureAttached();
+        }
+    }
     if (event != nullptr && event->type() == QEvent::NativeGesture) {
         auto* gesture = static_cast<QNativeGestureEvent*>(event);
         const float vw = static_cast<float>(std::max(width(), 1));
@@ -4008,6 +4034,12 @@ void GraphViewport::wheelEvent(QWheelEvent* event) {
     const QPoint angle_delta = event->angleDelta();
     const QPoint pixel_delta = event->pixelDelta();
     const bool ctrl_held = (event->modifiers() & Qt::ControlModifier) != 0;
+
+    if (!ctrl_held && impl_->touchpad_backend != nullptr &&
+        impl_->touchpad_backend->isGestureActive()) {
+        event->accept();
+        return;
+    }
 
     bool do_zoom = false;
     if (ctrl_held) {
