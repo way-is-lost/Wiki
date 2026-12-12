@@ -1070,6 +1070,17 @@ struct MainWindow::Impl {
 
         QObject::connect(
             race_panel,
+            &race::RacePanel::findInArticleRequested,
+            owner,
+            [this]() {
+                if (article_reader != nullptr) {
+                    setRightSidebarVisible(true);
+                    article_reader->openFindBar();
+                }
+            });
+
+        QObject::connect(
+            race_panel,
             &race::RacePanel::revealTrailsRequested,
             owner,
             [this](const std::vector<core::DocId>& optimal_path,
@@ -1795,7 +1806,7 @@ MainWindow::~MainWindow() {
             impl_->control_sidebar->setDataset(nullptr, nullptr);
         }
         if (impl_->race_panel != nullptr) {
-            impl_->race_panel->setDataset(nullptr);
+            impl_->race_panel->setDataset(nullptr, nullptr);
         }
         if (impl_->article_reader != nullptr) {
             impl_->article_reader->setDataset(nullptr, nullptr);
@@ -1849,7 +1860,7 @@ bool MainWindow::loadDatasetDir(const std::filesystem::path& data_dir) {
 
     if (impl_->race_panel != nullptr) {
         impl_->race_panel->resetRace();
-        impl_->race_panel->setDataset(nullptr);
+        impl_->race_panel->setDataset(nullptr, nullptr);
     }
     if (impl_->control_sidebar != nullptr) {
         impl_->control_sidebar->setDataset(nullptr, nullptr);
@@ -1899,7 +1910,7 @@ bool MainWindow::loadDatasetDir(const std::filesystem::path& data_dir) {
         impl_->control_sidebar->syncNodeSizingMode(impl_->prefs.sizing_mode);
     }
     if (impl_->race_panel != nullptr) {
-        impl_->race_panel->setDataset(&impl_->store);
+        impl_->race_panel->setDataset(&impl_->store, &impl_->db);
     }
     if (impl_->article_reader != nullptr) {
         impl_->article_reader->setRaceModeLocked(false);

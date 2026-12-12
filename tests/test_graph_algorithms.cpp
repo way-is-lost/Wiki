@@ -788,4 +788,53 @@ TEST_CASE("generateRacePair picks valid Normal LCC endpoints within par bounds",
     bad_cfg.min_par = 9u;
     bad_cfg.max_par = 3u;
     CHECK_FALSE(wiki::core::generateRacePair(og.graph, bad_cfg).has_value());
+
+    // Prominence shaping + graceful fallback when preferred degree exceeds graph max degree.
+    wiki::core::RacePairConfig shaped_cfg = cfg;
+    shaped_cfg.start_top_fraction = 0.25f;
+    shaped_cfg.target_top_fraction = 0.25f;
+    shaped_cfg.preferred_start_out_degree = 50u;   // Exceeds graph max; must gracefully fall back.
+    shaped_cfg.preferred_target_in_degree = 50u;   // Exceeds graph max; must gracefully fall back.
+    shaped_cfg.avoid_numeric_titles = true;
+    const auto shaped_pair = wiki::core::generateRacePair(og.graph, shaped_cfg);
+    REQUIRE(shaped_pair.has_value());
+    CHECK(shaped_pair->optimal_path.found);
+    CHECK(shaped_pair->optimal_path.distance >= shaped_cfg.min_par);
+    CHECK(shaped_pair->optimal_path.distance <= shaped_cfg.max_par);
+}
+
+TEST_CASE("computeReverseDistances computes exact directed distances to target and honors PathFilter",
+          "[core][algorithms][bfs][race]") {
+    // 0 -> 1 -> 2 -> 3, 4 -> 2, 5 -> 6 (unreachable from target 3), 2 -> 0 (cycle).
+    wiki::core::CsrBuilder builder(7u);
+    builder.addRawEdge(0, 1);
+    builder.addRawEdge(1, 2);
+    builder.addRawEdge(2, 3);
+    builder.addRawEdge(4, 2);
+    builder.addRawEdge(2, 0);
+    builder.addRawEdge(5, 6);
+
+    std::vector<wiki::core::NodeMeta> custom(7u);
+    custom[2].flags |= wiki::core::NodeFlags::kDisambiguation;
+    const OwnedGraph og = finalizeGraph(builder, std::move(custom));
+
+    const auto unfiltered = wiki::core::computeReverseDistances(og.graph, 3u);
+    REQUIRE(unfiltered.size() == 7u);
+    CHECK(unfiltered[3] == 0u);
+    CHECK(unfiltered[2] == 1u);
+    CHECK(unfiltered[1] == 2u);
+    CHECK(unfiltered[4] == 2u);
+    CHECK(unfiltered[0] == 3u);
+    CHECK(unfiltered[5] == 255u);
+    CHECK(unfiltered[6] == 255u);
+
+    wiki::core::PathFilter filter{};
+    filter.exclude_disambiguation = true;
+    const auto filtered = wiki::core::computeReverseDistances(og.graph, 3u, filter);
+    REQUIRE(filtered.size() == 7u);
+    CHECK(filtered[3] == 0u);
+    CHECK(filtered[2] == 255u);
+    CHECK(filtered[1] == 255u);
+    CHECK(filtered[4] == 255u);
+    CHECK(filtered[0] == 255u);
 }

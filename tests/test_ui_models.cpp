@@ -885,6 +885,45 @@ TEST_CASE("ArticleReader displays editorial header, Outline menu, peer Connectio
         QCoreApplication::processEvents();
         CHECK_FALSE(browser->toPlainText().contains(QStringLiteral("Washington, D.C.")));
     }
+
+    SECTION("Inline Ctrl+F find bar highlights matches, steps prev/next, and clears cleanly") {
+        ScopedTempDir tmp("wiki_ui_reader_find");
+        auto fixture = buildMiniDataset(tmp.path());
+
+        wiki::ui::reader::ArticleReader reader(fonts);
+        reader.setDataset(&fixture.store, &fixture.db);
+        reader.applyTheme(wiki::ui::theme::ThemePalette::obsidianDark());
+        reader.resize(620, 720);
+        reader.show();
+        reader.displayArticle(0u, true);
+        QCoreApplication::processEvents();
+
+        CHECK_FALSE(reader.isFindBarVisible());
+        reader.openFindBar();
+        CHECK(reader.isFindBarVisible());
+
+        auto* find_edit = findLineEditByPlaceholder(reader, QStringLiteral("Find in article"));
+        auto* browser = reader.findChild<QTextBrowser*>();
+        REQUIRE(find_edit != nullptr);
+        REQUIRE(browser != nullptr);
+
+        find_edit->setText(QStringLiteral("quantum"));
+        QCoreApplication::processEvents();
+        CHECK(browser->extraSelections().size() >= 1);
+
+        // Theme switch preserves active find highlights.
+        reader.applyTheme(wiki::ui::theme::ThemePalette::crispDaylight());
+        CHECK(browser->extraSelections().size() >= 1);
+
+        // Non-matching query yields zero selections.
+        find_edit->setText(QStringLiteral("zzzz_no_such_term_zzzz"));
+        QCoreApplication::processEvents();
+        CHECK(browser->extraSelections().isEmpty());
+
+        reader.closeFindBar();
+        CHECK_FALSE(reader.isFindBarVisible());
+        CHECK(browser->extraSelections().isEmpty());
+    }
 }
 
 TEST_CASE("ControlSidebar unifies search/leaderboard stack, humanizes filters, and restores ColorMode on Clear Hops", "[ui][sidebar]") {
@@ -1271,6 +1310,65 @@ TEST_CASE("RacePanel handles start, liveTrailUpdated, optimal win, and giveUp cl
     panel.resetRace();
     CHECK(panel.state() == wiki::ui::race::RaceState::Idle);
     CHECK(clear_count >= 1u);
+}
+
+TEST_CASE("RacePanel Guided/Purist modes, target lead clue, Warm/Cold radar, hints, backtrack, and Daily seed", "[ui][race]") {
+    const auto fonts = ensureUiTestAppAndFonts();
+    ScopedTempDir tmp("wiki_ui_race_improvements");
+    auto fixture = buildMiniDataset(tmp.path());
+
+    wiki::ui::race::RacePanel panel(fonts);
+    panel.setDataset(&fixture.store, &fixture.db);
+    panel.applyTheme(wiki::ui::theme::ThemePalette::obsidianDark());
+
+    // Daily seed button populates today's ISO date and starts deterministically.
+    auto* daily_btn = findButtonByText<QPushButton>(panel, QStringLiteral("Daily"));
+    REQUIRE(daily_btn != nullptr);
+    daily_btn->click();
+    auto* seed_edit = findLineEditByPlaceholder(panel, QStringLiteral("Integer or text seed"));
+    REQUIRE(seed_edit != nullptr);
+    CHECK(seed_edit->text().size() == 10);
+
+    // Guided mode (default): target lead clue, radar distance, hints, and backtrack.
+    CHECK(panel.assistMode() == wiki::ui::race::RaceAssistMode::Guided);
+    REQUIRE(panel.startRaceWithSeed(42u));
+    CHECK_FALSE(panel.targetLeadClue().isEmpty());
+    CHECK(panel.currentDistanceToTarget() == panel.parDistance());
+    CHECK(panel.backtrackCount() == 0u);
+    CHECK(panel.hintCount() == 0u);
+
+    // Requesting a hint on a non-dead-end page succeeds and increments hintCount.
+    CHECK(panel.requestHint());
+    CHECK(panel.hintCount() == 1u);
+
+    // Clicking into a DeadEnd (node 8) makes currentDistanceToTarget == 255 and hint does not waste count.
+    const wiki::core::DocId start_node = panel.startNode();
+    panel.recordPlayerNavigation(8u);
+    CHECK(panel.clickCount() == 1u);
+    CHECK(panel.currentDistanceToTarget() == 255u);
+    CHECK_FALSE(panel.requestHint());
+    CHECK(panel.hintCount() == 1u);
+
+    // Backtracking escapes the dead end without adding a click or decrementing forward clicks.
+    std::vector<std::uint32_t> reopened;
+    QObject::connect(
+        &panel,
+        &wiki::ui::race::RacePanel::openArticleRequested,
+        [&](std::uint32_t doc_id) { reopened.push_back(doc_id); });
+    CHECK(panel.backtrackStep());
+    CHECK(panel.backtrackCount() == 1u);
+    CHECK(panel.clickCount() == 1u);
+    REQUIRE(panel.playerTrail() == std::vector<wiki::core::DocId>{start_node});
+    REQUIRE_FALSE(reopened.empty());
+    CHECK(reopened.back() == start_node);
+
+    // Purist mode refuses hints.
+    panel.resetRace();
+    panel.setAssistMode(wiki::ui::race::RaceAssistMode::Purist);
+    CHECK(panel.assistMode() == wiki::ui::race::RaceAssistMode::Purist);
+    REQUIRE(panel.startRaceWithSeed(42u));
+    CHECK_FALSE(panel.requestHint());
+    CHECK(panel.hintCount() == 0u);
 }
 
 TEST_CASE("AppPreferences persists settings round-trip in isolated QSettings", "[ui][settings]") {

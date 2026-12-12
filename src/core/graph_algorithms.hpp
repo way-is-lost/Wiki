@@ -50,6 +50,12 @@ struct HopWavefrontResult {
 [[nodiscard]] HopWavefrontResult computeHopWavefront(
     const CsrGraph& graph, DocId source, std::size_t top_k_per_level = 200);
 
+// Computes exact shortest directed hop distance from every vertex u to `target`
+// via reverse BFS over inNeighbors(v), respecting `filter`.
+// Distance is 0 for target, 1..254 for exact hops, and 255 for unreachable or >= 255 hops.
+[[nodiscard]] std::vector<std::uint8_t> computeReverseDistances(
+    const CsrGraph& graph, DocId target, const PathFilter& filter = {});
+
 [[nodiscard]] std::vector<float> computePageRank(
     std::uint32_t node_count,
     std::span<const EdgeOffset> out_row_ptr,
@@ -94,6 +100,16 @@ struct RacePairConfig {
     std::uint32_t min_in_degree = 5;
     std::uint32_t min_out_degree = 3;
     std::uint32_t max_attempts = 256;
+    // Optional recognizability/playability shaping (1.0f = uniform over all eligible nodes).
+    // When < 1.0f, start and target pools are ranked by prominence and restricted to the
+    // top fraction (with an adaptive minimum pool floor so small graphs still succeed).
+    float start_top_fraction = 1.0f;
+    float target_top_fraction = 1.0f;
+    // Preferred higher degree floors applied only when enough candidates satisfy them.
+    std::uint32_t preferred_start_out_degree = 0;
+    std::uint32_t preferred_target_in_degree = 0;
+    // Avoid pure numeric year/decade titles (e.g. "1994", "1990s") when alternatives exist.
+    bool avoid_numeric_titles = false;
 };
 
 struct RacePairResult {

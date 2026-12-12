@@ -31,12 +31,15 @@ public:
     void setZoomPercent(int percent);
     void goBack();
     void goForward();
+    void openFindBar();
+    void closeFindBar();
 
     [[nodiscard]] int zoomPercent() const noexcept;
     [[nodiscard]] core::DocId currentDocId() const noexcept;
     [[nodiscard]] bool canGoBack() const noexcept;
     [[nodiscard]] bool canGoForward() const noexcept;
     [[nodiscard]] bool isRaceModeLocked() const noexcept;
+    [[nodiscard]] bool isFindBarVisible() const noexcept;
 
 signals:
     void articleLinkActivated(std::uint32_t doc_id);

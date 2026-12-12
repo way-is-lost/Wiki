@@ -21,6 +21,7 @@
 #include <QLabel>
 #include <QLayout>
 #include <QLayoutItem>
+#include <QLineEdit>
 #include <QListView>
 #include <QListWidget>
 #include <QListWidgetItem>
@@ -42,6 +43,10 @@
 #include <QStyledItemDelegate>
 #include <QTabWidget>
 #include <QTextBrowser>
+#include <QTextCharFormat>
+#include <QTextCursor>
+#include <QTextDocument>
+#include <QTextEdit>
 #include <QToolButton>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -863,6 +868,51 @@ private:
     std::function<void()> on_activate_;
 };
 
+class FindBarKeyFilter final : public QObject {
+public:
+    FindBarKeyFilter(
+        std::function<void()> on_next,
+        std::function<void()> on_prev,
+        std::function<void()> on_close,
+        QObject* parent)
+        : QObject(parent),
+          on_next_(std::move(on_next)),
+          on_prev_(std::move(on_prev)),
+          on_close_(std::move(on_close)) {}
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override {
+        if (event != nullptr && event->type() == QEvent::KeyPress) {
+            const auto* key_event = static_cast<QKeyEvent*>(event);
+            if (key_event->key() == Qt::Key_Escape) {
+                if (on_close_) {
+                    on_close_();
+                }
+                return true;
+            }
+            if (key_event->key() == Qt::Key_Return || key_event->key() == Qt::Key_Enter) {
+                const bool shift_held = (key_event->modifiers() & Qt::ShiftModifier) != 0;
+                if (shift_held) {
+                    if (on_prev_) {
+                        on_prev_();
+                    }
+                } else {
+                    if (on_next_) {
+                        on_next_();
+                    }
+                }
+                return true;
+            }
+        }
+        return QObject::eventFilter(watched, event);
+    }
+
+private:
+    std::function<void()> on_next_;
+    std::function<void()> on_prev_;
+    std::function<void()> on_close_;
+};
+
 }  // namespace
 
 struct ArticleReader::Impl {
@@ -887,6 +937,7 @@ struct ArticleReader::Impl {
     QToolButton* focus_graph_btn = nullptr;
     QPushButton* article_view_btn = nullptr;
     QPushButton* connections_view_btn = nullptr;
+    QToolButton* find_btn = nullptr;
     QToolButton* outline_btn = nullptr;
     QMenu* outline_menu = nullptr;
     QToolButton* zoom_out_btn = nullptr;
@@ -899,7 +950,17 @@ struct ArticleReader::Impl {
 
     // Peer content stack (Qt parented)
     QStackedWidget* content_stack = nullptr;
+    QFrame* find_bar = nullptr;
+    QFrame* find_divider = nullptr;
+    QLineEdit* find_edit = nullptr;
+    QLabel* find_count_label = nullptr;
+    QToolButton* find_prev_btn = nullptr;
+    QToolButton* find_next_btn = nullptr;
+    QToolButton* find_close_btn = nullptr;
     QTextBrowser* reader_browser = nullptr;
+
+    std::vector<QTextCursor> find_matches;
+    int find_match_index = -1;
 
     // Connections peer page (Qt parented)
     QTabWidget* connections_tabs = nullptr;
@@ -939,6 +1000,10 @@ struct ArticleReader::Impl {
         toolbar_layout->addWidget(nav_group);
 
         toolbar_layout->addStretch(1);
+
+        find_btn = makeIconToolButton(
+            owner, QStringLiteral("Find in article (Ctrl+F)"), true, false);
+        toolbar_layout->addWidget(find_btn);
 
         outline_btn = new QToolButton(owner);
         outline_btn->setText(QStringLiteral("Outline"));
@@ -1029,14 +1094,60 @@ struct ArticleReader::Impl {
 
         content_stack = new QStackedWidget(owner);
 
-        // Page 0: Full-width Article Prose
-        reader_browser = new QTextBrowser(content_stack);
+        // Page 0: Full-width Article Prose with inline Ctrl+F Find Bar
+        auto* article_page = new QWidget(content_stack);
+        auto* article_page_layout = new QVBoxLayout(article_page);
+        article_page_layout->setContentsMargins(0, 0, 0, 0);
+        article_page_layout->setSpacing(0);
+
+        find_bar = new QFrame(article_page);
+        auto* find_layout = new QHBoxLayout(find_bar);
+        find_layout->setContentsMargins(8, 4, 8, 4);
+        find_layout->setSpacing(4);
+
+        find_edit = new QLineEdit(find_bar);
+        find_edit->setPlaceholderText(QStringLiteral("Find in article..."));
+        find_edit->installEventFilter(new FindBarKeyFilter(
+            [this]() { stepFindMatch(1); },
+            [this]() { stepFindMatch(-1); },
+            [this]() { owner->closeFindBar(); },
+            find_edit));
+
+        find_count_label = new QLabel(find_bar);
+        find_count_label->setProperty("mono", true);
+        find_count_label->setProperty("muted", true);
+        find_count_label->setFont(QFont(fonts.mono_family, 9));
+
+        find_prev_btn = makeIconToolButton(find_bar, QStringLiteral("Previous match (Shift+Enter)"));
+        find_prev_btn->setEnabled(false);
+        find_next_btn = makeIconToolButton(find_bar, QStringLiteral("Next match (Enter)"));
+        find_next_btn->setEnabled(false);
+        find_close_btn = makeIconToolButton(find_bar, QStringLiteral("Close find bar (Esc)"));
+
+        find_layout->addWidget(find_edit, 1);
+        find_layout->addWidget(find_count_label);
+        find_layout->addWidget(find_prev_btn);
+        find_layout->addWidget(find_next_btn);
+        find_layout->addWidget(find_close_btn);
+        find_bar->setVisible(false);
+
+        find_divider = new QFrame(article_page);
+        find_divider->setFrameShape(QFrame::HLine);
+        find_divider->setFrameShadow(QFrame::Plain);
+        find_divider->setFixedHeight(1);
+        find_divider->setVisible(false);
+
+        reader_browser = new QTextBrowser(article_page);
         reader_browser->setOpenLinks(false);
         reader_browser->setOpenExternalLinks(false);
         reader_browser->viewport()->installEventFilter(new ReaderWheelZoomFilter(
             [this](int step_pct) { owner->setZoomPercent(zoom_percent + step_pct); },
             reader_browser));
-        content_stack->addWidget(reader_browser);
+
+        article_page_layout->addWidget(find_bar);
+        article_page_layout->addWidget(find_divider);
+        article_page_layout->addWidget(reader_browser, 1);
+        content_stack->addWidget(article_page);
 
         // Page 1: Connections Peer View
         connections_tabs = new QTabWidget(content_stack);
@@ -1121,6 +1232,26 @@ struct ArticleReader::Impl {
             owner->setZoomPercent(zoom_percent + kZoomStepPercent);
         });
 
+        QObject::connect(find_btn, &QToolButton::toggled, owner, [this](bool checked) {
+            if (checked) {
+                owner->openFindBar();
+            } else {
+                owner->closeFindBar();
+            }
+        });
+        QObject::connect(find_edit, &QLineEdit::textChanged, owner, [this](const QString&) {
+            updateFindHighlights(true);
+        });
+        QObject::connect(find_prev_btn, &QToolButton::clicked, owner, [this]() {
+            stepFindMatch(-1);
+        });
+        QObject::connect(find_next_btn, &QToolButton::clicked, owner, [this]() {
+            stepFindMatch(1);
+        });
+        QObject::connect(find_close_btn, &QToolButton::clicked, owner, [this]() {
+            owner->closeFindBar();
+        });
+
         QObject::connect(
             reader_browser,
             &QTextBrowser::anchorClicked,
@@ -1177,6 +1308,124 @@ struct ArticleReader::Impl {
         addShortcut(
             QKeySequence(Qt::CTRL | Qt::Key_0),
             [this]() { owner->setZoomPercent(100); });
+
+        addShortcut(
+            QKeySequence(QKeySequence::Find),
+            [this]() { owner->openFindBar(); });
+        addShortcut(
+            QKeySequence(Qt::Key_F3),
+            [this]() {
+                if (find_bar != nullptr && find_bar->isVisible()) {
+                    stepFindMatch(1);
+                }
+            });
+        addShortcut(
+            QKeySequence(Qt::SHIFT | Qt::Key_F3),
+            [this]() {
+                if (find_bar != nullptr && find_bar->isVisible()) {
+                    stepFindMatch(-1);
+                }
+            });
+    }
+
+    void updateFindHighlights(bool reset_index) {
+        find_matches.clear();
+        if (reader_browser == nullptr || find_bar == nullptr || find_edit == nullptr) {
+            return;
+        }
+        const QString query = find_edit->text();
+        if (!find_bar->isVisible() || query.isEmpty()) {
+            find_match_index = -1;
+            reader_browser->setExtraSelections({});
+            if (find_count_label != nullptr) {
+                find_count_label->clear();
+            }
+            if (find_prev_btn != nullptr) {
+                find_prev_btn->setEnabled(false);
+            }
+            if (find_next_btn != nullptr) {
+                find_next_btn->setEnabled(false);
+            }
+            return;
+        }
+
+        constexpr std::size_t kMaxFindMatches = 2000u;
+        QTextDocument* doc = reader_browser->document();
+        QTextCursor cursor(doc);
+        while (find_matches.size() < kMaxFindMatches) {
+            cursor = doc->find(query, cursor);
+            if (cursor.isNull()) {
+                break;
+            }
+            find_matches.push_back(cursor);
+        }
+
+        const int total = static_cast<int>(find_matches.size());
+        if (total == 0) {
+            find_match_index = -1;
+        } else if (reset_index || find_match_index < 0 || find_match_index >= total) {
+            find_match_index = 0;
+        }
+
+        applyFindSelections(total > 0);
+    }
+
+    void stepFindMatch(int delta) {
+        if (find_matches.empty()) {
+            return;
+        }
+        const int total = static_cast<int>(find_matches.size());
+        if (find_match_index < 0 || find_match_index >= total) {
+            find_match_index = 0;
+        } else {
+            find_match_index = (find_match_index + delta + total) % total;
+        }
+        applyFindSelections(true);
+    }
+
+    void applyFindSelections(bool scroll_to_active) {
+        if (reader_browser == nullptr) {
+            return;
+        }
+        const int total = static_cast<int>(find_matches.size());
+        QList<QTextEdit::ExtraSelection> selections;
+        selections.reserve(total);
+
+        QTextCharFormat other_fmt;
+        other_fmt.setBackground(palette.selection_bg);
+        other_fmt.setForeground(palette.text_primary);
+
+        QTextCharFormat active_fmt;
+        active_fmt.setBackground(palette.accent);
+        active_fmt.setForeground(palette.is_dark ? palette.window_bg : palette.elevated_bg);
+
+        for (int i = 0; i < total; ++i) {
+            QTextEdit::ExtraSelection sel;
+            sel.cursor = find_matches[static_cast<std::size_t>(i)];
+            sel.format = (i == find_match_index) ? active_fmt : other_fmt;
+            selections.push_back(sel);
+        }
+        reader_browser->setExtraSelections(selections);
+
+        if (find_count_label != nullptr) {
+            if (total == 0) {
+                find_count_label->setText(QStringLiteral("0 / 0"));
+            } else {
+                find_count_label->setText(
+                    QStringLiteral("%1 / %2").arg(find_match_index + 1).arg(total));
+            }
+        }
+        const bool has_matches = (total > 0);
+        if (find_prev_btn != nullptr) {
+            find_prev_btn->setEnabled(has_matches);
+        }
+        if (find_next_btn != nullptr) {
+            find_next_btn->setEnabled(has_matches);
+        }
+        if (scroll_to_active && find_match_index >= 0 && find_match_index < total) {
+            reader_browser->setTextCursor(find_matches[static_cast<std::size_t>(find_match_index)]);
+            reader_browser->ensureCursorVisible();
+        }
     }
 
     void refreshIcons() {
@@ -1185,6 +1434,18 @@ struct ArticleReader::Impl {
         back_btn->setIcon(theme::IconLoader::tintedIcon("arrow-left", fg, kToolbarIconPx));
         forward_btn->setIcon(theme::IconLoader::tintedIcon("arrow-right", fg, kToolbarIconPx));
         focus_graph_btn->setIcon(theme::IconLoader::tintedIcon("crosshair", fg, kToolbarIconPx));
+        if (find_btn != nullptr) {
+            find_btn->setIcon(theme::IconLoader::tintedIcon("search", fg, kToolbarIconPx));
+        }
+        if (find_prev_btn != nullptr) {
+            find_prev_btn->setIcon(theme::IconLoader::tintedIcon("arrow-left", fg, 14));
+        }
+        if (find_next_btn != nullptr) {
+            find_next_btn->setIcon(theme::IconLoader::tintedIcon("arrow-right", fg, 14));
+        }
+        if (find_close_btn != nullptr) {
+            find_close_btn->setIcon(theme::IconLoader::tintedIcon("x", sec, 14));
+        }
         outline_btn->setIcon(theme::IconLoader::tintedIcon("list-tree", fg, 14));
         zoom_out_btn->setIcon(theme::IconLoader::tintedIcon("zoom-out", fg, kToolbarIconPx));
         zoom_in_btn->setIcon(theme::IconLoader::tintedIcon("zoom-in", fg, kToolbarIconPx));
@@ -1221,6 +1482,10 @@ struct ArticleReader::Impl {
             wrapReaderHtml(palette, fonts, prepared_body, zoom_percent));
         if (vbar != nullptr) {
             vbar->setValue(preserve_scroll ? scroll_val : 0);
+        }
+        if (find_bar != nullptr && find_bar->isVisible() && find_edit != nullptr &&
+            !find_edit->text().isEmpty()) {
+            updateFindHighlights(false);
         }
     }
 
@@ -1491,6 +1756,10 @@ void ArticleReader::showEmptyState() {
     impl_->categories_list->clear();
     impl_->refreshConnectionsTabTitles();
     impl_->updateNavButtons();
+    if (impl_->find_edit != nullptr) {
+        impl_->find_edit->clear();
+    }
+    closeFindBar();
 
     if (impl_->article_view_btn != nullptr) {
         impl_->article_view_btn->setChecked(true);
@@ -1574,6 +1843,58 @@ void ArticleReader::goForward() {
     displayArticle(impl_->nav_history[*impl_->history_idx], false);
 }
 
+void ArticleReader::openFindBar() {
+    if (impl_->find_bar == nullptr || impl_->find_edit == nullptr) {
+        return;
+    }
+    if (impl_->article_view_btn != nullptr) {
+        impl_->article_view_btn->setChecked(true);
+    }
+    if (impl_->content_stack != nullptr) {
+        impl_->content_stack->setCurrentIndex(0);
+    }
+    impl_->find_bar->setVisible(true);
+    if (impl_->find_divider != nullptr) {
+        impl_->find_divider->setVisible(true);
+    }
+    if (impl_->find_btn != nullptr) {
+        const QSignalBlocker blocker(impl_->find_btn);
+        impl_->find_btn->setChecked(true);
+    }
+    impl_->find_edit->setFocus();
+    impl_->find_edit->selectAll();
+    impl_->updateFindHighlights(false);
+}
+
+void ArticleReader::closeFindBar() {
+    if (impl_->find_bar == nullptr) {
+        return;
+    }
+    impl_->find_bar->setVisible(false);
+    if (impl_->find_divider != nullptr) {
+        impl_->find_divider->setVisible(false);
+    }
+    if (impl_->find_btn != nullptr) {
+        const QSignalBlocker blocker(impl_->find_btn);
+        impl_->find_btn->setChecked(false);
+    }
+    impl_->find_matches.clear();
+    impl_->find_match_index = -1;
+    if (impl_->reader_browser != nullptr) {
+        impl_->reader_browser->setExtraSelections({});
+        impl_->reader_browser->setFocus();
+    }
+    if (impl_->find_count_label != nullptr) {
+        impl_->find_count_label->clear();
+    }
+    if (impl_->find_prev_btn != nullptr) {
+        impl_->find_prev_btn->setEnabled(false);
+    }
+    if (impl_->find_next_btn != nullptr) {
+        impl_->find_next_btn->setEnabled(false);
+    }
+}
+
 int ArticleReader::zoomPercent() const noexcept {
     return impl_->zoom_percent;
 }
@@ -1593,6 +1914,10 @@ bool ArticleReader::canGoForward() const noexcept {
 
 bool ArticleReader::isRaceModeLocked() const noexcept {
     return impl_->race_mode_locked;
+}
+
+bool ArticleReader::isFindBarVisible() const noexcept {
+    return impl_->find_bar != nullptr && impl_->find_bar->isVisible();
 }
 
 }  // namespace wiki::ui::reader

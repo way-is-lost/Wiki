@@ -1755,15 +1755,47 @@ std::vector<Vec2f> computeGlobalLayout(
     return coords;
 }
 
+std::vector<std::uint8_t> computeReverseDistances(
+    const CsrGraph& graph, DocId target, const PathFilter& filter) {
+    const std::size_t n = graph.nodeCount();
+    std::vector<std::uint8_t> distances(n, kWavefrontUnreachable);
+    if (!graph.validDoc(target) || !isAllowedVertex(graph, target, filter)) {
+        return distances;
+    }
+
+    std::vector<DocId> queue;
+    queue.reserve(std::min<std::size_t>(n, 4096u));
+    distances[target] = 0u;
+    queue.push_back(target);
+
+    std::size_t head = 0u;
+    while (head < queue.size()) {
+        const DocId v = queue[head++];
+        const std::uint8_t cur_d = distances[v];
+        if (cur_d >= 254u) {
+            continue;
+        }
+        const auto next_d = static_cast<std::uint8_t>(cur_d + 1u);
+        for (const DocId u : graph.inNeighbors(v)) {
+            if (distances[u] == kWavefrontUnreachable && isAllowedVertex(graph, u, filter)) {
+                distances[u] = next_d;
+                queue.push_back(u);
+            }
+        }
+    }
+
+    return distances;
+}
+
 std::expected<RacePairResult, std::string> generateRacePair(
     const CsrGraph& graph, const RacePairConfig& config) {
     if (config.min_par > config.max_par) {
         return std::unexpected("Invalid RacePairConfig: min_par exceeds max_par");
     }
 
-    std::vector<DocId> candidates;
+    std::vector<DocId> base_candidates;
     const std::uint32_t n = graph.nodeCount();
-    candidates.reserve(n / 4u + 16u);
+    base_candidates.reserve(n / 4u + 16u);
 
     for (DocId id = 0u; id < n; ++id) {
         const NodeMeta& m = graph.meta(id);
@@ -1773,13 +1805,136 @@ std::expected<RacePairResult, std::string> generateRacePair(
             !m.isListPage() &&
             m.in_degree >= config.min_in_degree &&
             m.out_degree >= config.min_out_degree) {
-            candidates.push_back(id);
+            base_candidates.push_back(id);
         }
     }
 
-    if (candidates.size() < 2u) {
+    if (base_candidates.size() < 2u) {
         return std::unexpected(
             "Insufficient eligible Normal LCC articles matching race criteria");
+    }
+
+    auto isNumericYearLikeTitle = [](std::string_view title) noexcept -> bool {
+        if (title.empty() || title.size() > 5u) {
+            return false;
+        }
+        std::size_t digit_len = title.size();
+        if (title.size() == 5u) {
+            if (title[4] != 's') {
+                return false;
+            }
+            digit_len = 4u;
+        }
+        for (std::size_t i = 0u; i < digit_len; ++i) {
+            if (title[i] < '0' || title[i] > '9') {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    std::vector<DocId> eligible;
+    if (config.avoid_numeric_titles) {
+        eligible.reserve(base_candidates.size());
+        for (const DocId id : base_candidates) {
+            if (!isNumericYearLikeTitle(graph.title(id))) {
+                eligible.push_back(id);
+            }
+        }
+    }
+    const std::vector<DocId>& working_pool =
+        (eligible.size() >= 2u) ? eligible : base_candidates;
+
+    const std::size_t min_pref_pool = std::max<std::size_t>(
+        2u, std::min<std::size_t>(working_pool.size(), 16u));
+
+    std::vector<DocId> start_pool;
+    if (config.preferred_start_out_degree > config.min_out_degree) {
+        start_pool.reserve(working_pool.size());
+        for (const DocId id : working_pool) {
+            if (graph.meta(id).out_degree >= config.preferred_start_out_degree) {
+                start_pool.push_back(id);
+            }
+        }
+    }
+    if (start_pool.size() < min_pref_pool) {
+        start_pool = working_pool;
+    }
+
+    if (config.start_top_fraction > 0.0f && config.start_top_fraction < 1.0f &&
+        start_pool.size() > 2u) {
+        const std::size_t floor_count = std::min<std::size_t>(start_pool.size(), 8u);
+        const auto desired = static_cast<std::size_t>(
+            std::ceil(static_cast<double>(start_pool.size()) *
+                      static_cast<double>(config.start_top_fraction)));
+        const std::size_t k_start = std::clamp(desired, floor_count, start_pool.size());
+        if (k_start < start_pool.size()) {
+            auto start_cmp = [&graph](DocId a, DocId b) noexcept {
+                const NodeMeta& ma = graph.meta(a);
+                const NodeMeta& mb = graph.meta(b);
+                const float sa =
+                    ma.pagerank_score * std::log2(static_cast<float>(ma.out_degree) + 2.0f);
+                const float sb =
+                    mb.pagerank_score * std::log2(static_cast<float>(mb.out_degree) + 2.0f);
+                if (sa != sb) {
+                    return sa > sb;
+                }
+                if (ma.out_degree != mb.out_degree) {
+                    return ma.out_degree > mb.out_degree;
+                }
+                if (ma.in_degree != mb.in_degree) {
+                    return ma.in_degree > mb.in_degree;
+                }
+                return a < b;
+            };
+            std::ranges::partial_sort(
+                start_pool.begin(),
+                start_pool.begin() + static_cast<std::ptrdiff_t>(k_start),
+                start_pool.end(),
+                start_cmp);
+            start_pool.resize(k_start);
+        }
+    }
+
+    std::vector<DocId> target_pool;
+    if (config.preferred_target_in_degree > config.min_in_degree) {
+        target_pool.reserve(working_pool.size());
+        for (const DocId id : working_pool) {
+            if (graph.meta(id).in_degree >= config.preferred_target_in_degree) {
+                target_pool.push_back(id);
+            }
+        }
+    }
+    if (target_pool.size() < min_pref_pool) {
+        target_pool = working_pool;
+    }
+
+    if (config.target_top_fraction > 0.0f && config.target_top_fraction < 1.0f &&
+        target_pool.size() > 2u) {
+        const std::size_t floor_count = std::min<std::size_t>(target_pool.size(), 8u);
+        const auto desired = static_cast<std::size_t>(
+            std::ceil(static_cast<double>(target_pool.size()) *
+                      static_cast<double>(config.target_top_fraction)));
+        const std::size_t k_target = std::clamp(desired, floor_count, target_pool.size());
+        if (k_target < target_pool.size()) {
+            auto target_cmp = [&graph](DocId a, DocId b) noexcept {
+                const NodeMeta& ma = graph.meta(a);
+                const NodeMeta& mb = graph.meta(b);
+                if (ma.pagerank_score != mb.pagerank_score) {
+                    return ma.pagerank_score > mb.pagerank_score;
+                }
+                if (ma.in_degree != mb.in_degree) {
+                    return ma.in_degree > mb.in_degree;
+                }
+                return a < b;
+            };
+            std::ranges::partial_sort(
+                target_pool.begin(),
+                target_pool.begin() + static_cast<std::ptrdiff_t>(k_target),
+                target_pool.end(),
+                target_cmp);
+            target_pool.resize(k_target);
+        }
     }
 
     PathFilter filter{};
@@ -1787,20 +1942,48 @@ std::expected<RacePairResult, std::string> generateRacePair(
     filter.exclude_list_pages = true;
 
     std::uint64_t rng = config.seed;
-    const std::size_t cand_count = candidates.size();
 
-    for (std::uint32_t attempt = 0u; attempt < config.max_attempts; ++attempt) {
-        const std::size_t idx_a = static_cast<std::size_t>(splitMix64(rng) % cand_count);
-        std::size_t idx_b = static_cast<std::size_t>(splitMix64(rng) % (cand_count - 1u));
-        if (idx_b >= idx_a) {
-            ++idx_b;
+    auto trySampleFromPools =
+        [&](const std::vector<DocId>& starts,
+            const std::vector<DocId>& targets) -> std::expected<RacePairResult, std::string> {
+        const std::size_t s_count = starts.size();
+        const std::size_t t_count = targets.size();
+        if (s_count == 0u || t_count == 0u || (s_count == 1u && t_count == 1u && starts[0] == targets[0])) {
+            return std::unexpected("Insufficient candidates in sampling pools");
         }
+        for (std::uint32_t attempt = 0u; attempt < config.max_attempts; ++attempt) {
+            const std::size_t idx_a = static_cast<std::size_t>(splitMix64(rng) % s_count);
+            std::size_t idx_b = static_cast<std::size_t>(splitMix64(rng) % t_count);
+            const DocId start = starts[idx_a];
+            DocId target = targets[idx_b];
+            if (target == start) {
+                if (t_count <= 1u) {
+                    continue;
+                }
+                idx_b = (idx_b + 1u) % t_count;
+                target = targets[idx_b];
+                if (target == start) {
+                    continue;
+                }
+            }
 
-        const DocId start = candidates[idx_a];
-        const DocId target = candidates[idx_b];
-        ShortestPathResult path = findShortestPath(graph, start, target, filter);
-        if (path.found && path.distance >= config.min_par && path.distance <= config.max_par) {
-            return RacePairResult{start, target, std::move(path)};
+            ShortestPathResult path = findShortestPath(graph, start, target, filter);
+            if (path.found && path.distance >= config.min_par && path.distance <= config.max_par) {
+                return RacePairResult{start, target, std::move(path)};
+            }
+        }
+        return std::unexpected(
+            "Could not find a race pair within par bounds after max_attempts");
+    };
+
+    if (auto res = trySampleFromPools(start_pool, target_pool); res.has_value()) {
+        return res;
+    }
+
+    if (start_pool.size() < base_candidates.size() || target_pool.size() < base_candidates.size()) {
+        if (auto fallback = trySampleFromPools(base_candidates, base_candidates);
+            fallback.has_value()) {
+            return fallback;
         }
     }
 
