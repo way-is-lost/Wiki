@@ -148,8 +148,6 @@ constexpr std::string_view kApplicationQssTemplate = R"qss(
 QWidget {
     background-color: {{window_bg}};
     color: {{text_primary}};
-    font-family: "{{ui_font}}", "Segoe UI", sans-serif;
-    font-size: 13px;
     selection-background-color: {{selection_bg}};
     selection-color: {{text_primary}};
 }
@@ -316,6 +314,11 @@ QToolButton:disabled {
     border: 1px solid transparent;
 }
 
+QToolButton[plainMenu="true"]::menu-indicator {
+    image: none;
+    width: 0px;
+}
+
 QToolButton[shellToggle="true"] {
     background-color: transparent;
     color: {{text_secondary}};
@@ -453,6 +456,11 @@ QComboBox QLineEdit {
     background-color: transparent;
 }
 
+QComboBoxPrivateContainer {
+    background-color: {{elevated_bg}};
+    border: none;
+}
+
 QComboBox QAbstractItemView {
     background-color: {{elevated_bg}};
     color: {{text_primary}};
@@ -548,12 +556,12 @@ QSlider::handle:horizontal:disabled {
 }
 
 QListView {
-    background-color: {{panel_bg}};
+    background-color: {{window_bg}};
     color: {{text_primary}};
     border: none;
     border-radius: 0px;
     outline: 0;
-    alternate-background-color: {{window_bg}};
+    alternate-background-color: {{panel_bg}};
     selection-background-color: {{selection_bg}};
     selection-color: {{text_primary}};
 }
@@ -579,12 +587,12 @@ QListView::item:selected:!active {
 }
 
 QTreeView {
-    background-color: {{panel_bg}};
+    background-color: {{window_bg}};
     color: {{text_primary}};
     border: none;
     border-radius: 0px;
     outline: 0;
-    alternate-background-color: {{window_bg}};
+    alternate-background-color: {{panel_bg}};
     selection-background-color: {{selection_bg}};
     selection-color: {{text_primary}};
 }
@@ -609,12 +617,12 @@ QTreeView::item:selected:!active {
 }
 
 QTableView {
-    background-color: {{panel_bg}};
+    background-color: {{window_bg}};
     color: {{text_primary}};
     border: none;
     border-radius: 0px;
     gridline-color: {{subtle_divider}};
-    alternate-background-color: {{window_bg}};
+    alternate-background-color: {{panel_bg}};
     selection-background-color: {{selection_bg}};
     selection-color: {{text_primary}};
     outline: 0;
@@ -640,7 +648,7 @@ QTableView::item:selected:!active {
 }
 
 QTableCornerButton::section {
-    background-color: {{panel_bg}};
+    background-color: {{window_bg}};
     border: none;
     border-bottom: 1px solid {{border}};
     border-right: 1px solid {{subtle_divider}};
@@ -650,7 +658,7 @@ QTabWidget::pane {
     border: none;
     border-top: 1px solid {{border}};
     border-radius: 0px;
-    background-color: {{panel_bg}};
+    background-color: {{window_bg}};
     top: 0px;
 }
 
@@ -659,7 +667,7 @@ QTabWidget::tab-bar {
 }
 
 QTabBar {
-    background-color: {{panel_bg}};
+    background-color: {{window_bg}};
     border: none;
 }
 
@@ -690,7 +698,7 @@ QTabBar::scroller {
 }
 
 QTabBar QToolButton {
-    background-color: {{panel_bg}};
+    background-color: {{window_bg}};
     color: {{text_secondary}};
     border: none;
     border-radius: 0px;
@@ -703,7 +711,7 @@ QTabBar QToolButton:hover {
 }
 
 QHeaderView::section {
-    background-color: {{panel_bg}};
+    background-color: {{window_bg}};
     color: {{text_secondary}};
     border: none;
     border-bottom: 1px solid {{border}};
@@ -776,33 +784,8 @@ QScrollBar::sub-page:horizontal {
     border: none;
 }
 
-QLabel {
-    background-color: transparent;
-    color: {{text_primary}};
-}
-
-QLabel[secondary="true"] {
-    color: {{text_secondary}};
-}
-
-QLabel[muted="true"] {
-    color: {{text_muted}};
-}
-
-QLabel[mono="true"] {
-    font-family: "{{mono_font}}", monospace;
-}
-
-QLabel[badge="true"] {
-    background-color: {{badge_bg}};
-    color: {{text_secondary}};
-    border: 1px solid {{border}};
-    border-radius: 4px;
-    padding: 2px 6px;
-}
-
 QFrame {
-    background-color: {{panel_bg}};
+    background-color: transparent;
     border-color: {{border}};
 }
 
@@ -849,7 +832,51 @@ QFrame[frameShape="5"] {
     color: {{border}};
 }
 
+QLabel {
+    background-color: transparent;
+    color: {{text_primary}};
+}
+
+QLabel[secondary="true"] {
+    color: {{text_secondary}};
+}
+
+QLabel[muted="true"] {
+    color: {{text_muted}};
+}
+
+QLabel[mono="true"] {
+    font-family: "{{mono_font}}", monospace;
+}
+
+QLabel[badge="true"] {
+    background-color: {{badge_bg}};
+    color: {{text_secondary}};
+    border: 1px solid {{border}};
+    border-radius: 4px;
+    padding: 2px 6px;
+}
+
+QLabel[caption="true"] {
+    color: {{text_muted}};
+    font-size: 11px;
+    font-weight: 600;
+}
+
+QLabel[role="title"] {
+    font-size: 20px;
+    font-weight: 600;
+    color: {{text_primary}};
+}
+
+QLabel[role="heading"] {
+    font-size: 16px;
+    font-weight: 600;
+    color: {{text_primary}};
+}
+
 QMenu {
+    font-family: "{{ui_font}}", "Segoe UI", sans-serif;
     background-color: {{elevated_bg}};
     color: {{text_primary}};
     border: 1px solid {{border_strong}};
@@ -886,6 +913,7 @@ QStatusBar::item {
 }
 
 QToolTip {
+    font-family: "{{ui_font}}", "Segoe UI", sans-serif;
     background-color: {{elevated_bg}};
     color: {{text_primary}};
     border: 1px solid {{border_strong}};

@@ -617,157 +617,6 @@ constexpr int kSecondaryTextRole = Qt::UserRole + 1;
 
 // Responsive wrapping toolbar layout that places left groups and right zoom
 // controls on one row when wide enough, or wraps cleanly when narrowed.
-class ReaderToolbarLayout final : public QLayout {
-public:
-    explicit ReaderToolbarLayout(QWidget* parent = nullptr) : QLayout(parent) {
-        setContentsMargins(0, 0, 0, 0);
-        setSpacing(6);
-    }
-
-    ~ReaderToolbarLayout() override = default;
-
-    void addItem(QLayoutItem* item) override {
-        if (item != nullptr) {
-            items_.emplace_back(item);
-        }
-    }
-
-    [[nodiscard]] Qt::Orientations expandingDirections() const override {
-        return {};
-    }
-
-    [[nodiscard]] bool hasHeightForWidth() const override {
-        return true;
-    }
-
-    [[nodiscard]] int heightForWidth(int width) const override {
-        return doLayout(QRect(0, 0, width, 0), true);
-    }
-
-    [[nodiscard]] int count() const override {
-        return static_cast<int>(items_.size());
-    }
-
-    [[nodiscard]] QLayoutItem* itemAt(int index) const override {
-        if (index < 0 || static_cast<std::size_t>(index) >= items_.size()) {
-            return nullptr;
-        }
-        return items_[static_cast<std::size_t>(index)].get();
-    }
-
-    [[nodiscard]] QSize minimumSize() const override {
-        QSize min_sz(0, 0);
-        for (const auto& item : items_) {
-            min_sz = min_sz.expandedTo(item->minimumSize());
-        }
-        const QMargins m = contentsMargins();
-        min_sz += QSize(m.left() + m.right(), m.top() + m.bottom());
-        return min_sz;
-    }
-
-    void setGeometry(const QRect& rect) override {
-        QLayout::setGeometry(rect);
-        (void)doLayout(rect, false);
-    }
-
-    [[nodiscard]] QSize sizeHint() const override {
-        const QMargins m = contentsMargins();
-        const int gap = std::max(0, spacing());
-        int total_w = m.left() + m.right();
-        int max_h = 0;
-        for (std::size_t i = 0u; i < items_.size(); ++i) {
-            const QSize hint = items_[i]->sizeHint();
-            if (i > 0u) {
-                total_w += gap;
-            }
-            total_w += hint.width();
-            max_h = std::max(max_h, hint.height());
-        }
-        return QSize(total_w, max_h + m.top() + m.bottom());
-    }
-
-    [[nodiscard]] QLayoutItem* takeAt(int index) override {
-        if (index < 0 || static_cast<std::size_t>(index) >= items_.size()) {
-            return nullptr;
-        }
-        const auto pos = items_.begin() + static_cast<std::ptrdiff_t>(index);
-        QLayoutItem* raw = pos->release();
-        items_.erase(pos);
-        return raw;
-    }
-
-private:
-    int doLayout(const QRect& rect, bool test_only) const {
-        const QMargins m = contentsMargins();
-        const QRect eff = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom());
-        const int gap = std::max(0, spacing());
-        const int avail_w = std::max(1, eff.width());
-
-        struct RowItem {
-            QLayoutItem* item = nullptr;
-            QSize hint;
-        };
-
-        std::vector<std::vector<RowItem>> rows;
-        int current_w = 0;
-        for (const auto& up : items_) {
-            QLayoutItem* item = up.get();
-            const QSize hint = item->sizeHint();
-            const int needed =
-                rows.empty() || rows.back().empty() ? hint.width() : (current_w + gap + hint.width());
-            if (rows.empty() || (!rows.back().empty() && needed > avail_w)) {
-                rows.emplace_back();
-                current_w = hint.width();
-            } else {
-                current_w = needed;
-            }
-            rows.back().push_back(RowItem{item, hint});
-        }
-
-        int y = eff.y();
-        for (std::size_t r = 0u; r < rows.size(); ++r) {
-            const auto& row = rows[r];
-            int row_h = 0;
-            for (const auto& entry : row) {
-                row_h = std::max(row_h, entry.hint.height());
-            }
-
-            if (!test_only && !row.empty()) {
-                // If the last item in the first row is the zoom group (and there is only 1 row),
-                // push it flush-right so zoom stays anchored on the trailing edge.
-                if (rows.size() == 1u && row.size() >= 2u) {
-                    int x = eff.x();
-                    for (std::size_t c = 0u; c + 1u < row.size(); ++c) {
-                        const int w = std::min(row[c].hint.width(), avail_w);
-                        const int iy = y + (row_h - row[c].hint.height()) / 2;
-                        row[c].item->setGeometry(QRect(x, iy, w, row[c].hint.height()));
-                        x += w + gap;
-                    }
-                    const auto& last = row.back();
-                    const int last_w = std::min(last.hint.width(), avail_w);
-                    const int last_x = std::max(x, eff.right() - last_w + 1);
-                    const int last_y = y + (row_h - last.hint.height()) / 2;
-                    last.item->setGeometry(QRect(last_x, last_y, last_w, last.hint.height()));
-                } else {
-                    int x = eff.x();
-                    for (const auto& entry : row) {
-                        const int w = std::min(entry.hint.width(), avail_w);
-                        const int iy = y + (row_h - entry.hint.height()) / 2;
-                        entry.item->setGeometry(QRect(x, iy, w, entry.hint.height()));
-                        x += w + gap;
-                    }
-                }
-            }
-            y += row_h + gap;
-        }
-
-        const int content_h = rows.empty() ? 0 : (y - gap - eff.y());
-        return content_h + m.top() + m.bottom();
-    }
-
-    std::vector<std::unique_ptr<QLayoutItem>> items_;
-};
-
 [[nodiscard]] QToolButton* makeIconToolButton(
     QWidget* parent, const QString& tooltip, bool checkable = false, bool checked = false) {
     auto* btn = new QToolButton(parent);
@@ -1069,10 +918,13 @@ struct ArticleReader::Impl {
 
         auto* top_chrome = new QWidget(owner);
         auto* top_chrome_layout = new QVBoxLayout(top_chrome);
-        top_chrome_layout->setContentsMargins(10, 8, 10, 8);
-        top_chrome_layout->setSpacing(6);
+        top_chrome_layout->setContentsMargins(10, 8, 10, 10);
+        top_chrome_layout->setSpacing(8);
 
-        auto* toolbar_layout = new ReaderToolbarLayout();
+        // Row 1: compact single-row action bar (nav left, outline + zoom right)
+        auto* toolbar_layout = new QHBoxLayout();
+        toolbar_layout->setContentsMargins(0, 0, 0, 0);
+        toolbar_layout->setSpacing(2);
 
         auto* nav_group = new QWidget(owner);
         auto* nav_layout = new QHBoxLayout(nav_group);
@@ -1086,36 +938,16 @@ struct ArticleReader::Impl {
         nav_layout->addWidget(focus_graph_btn);
         toolbar_layout->addWidget(nav_group);
 
-        auto* view_switch_frame = new QFrame(owner);
-        view_switch_frame->setProperty("segmented", true);
-        auto* switch_layout = new QHBoxLayout(view_switch_frame);
-        switch_layout->setContentsMargins(0, 0, 0, 0);
-        switch_layout->setSpacing(2);
-
-        auto* view_group = new QButtonGroup(view_switch_frame);
-        view_group->setExclusive(true);
-
-        article_view_btn = new QPushButton(QStringLiteral("Article"), view_switch_frame);
-        article_view_btn->setProperty("segment", true);
-        article_view_btn->setCheckable(true);
-        article_view_btn->setChecked(true);
-
-        connections_view_btn = new QPushButton(QStringLiteral("Connections"), view_switch_frame);
-        connections_view_btn->setProperty("segment", true);
-        connections_view_btn->setCheckable(true);
-
-        view_group->addButton(article_view_btn);
-        view_group->addButton(connections_view_btn);
-        switch_layout->addWidget(article_view_btn);
-        switch_layout->addWidget(connections_view_btn);
-        toolbar_layout->addWidget(view_switch_frame);
+        toolbar_layout->addStretch(1);
 
         outline_btn = new QToolButton(owner);
         outline_btn->setText(QStringLiteral("Outline"));
-        outline_btn->setToolTip(QStringLiteral("Jump to article section"));
+        outline_btn->setToolTip(QStringLiteral("Outline - jump to article section"));
         outline_btn->setPopupMode(QToolButton::InstantPopup);
-        outline_btn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-        outline_btn->setIconSize(QSize(14, 14));
+        outline_btn->setToolButtonStyle(Qt::ToolButtonIconOnly);
+        outline_btn->setProperty("plainMenu", true);
+        outline_btn->setAutoRaise(true);
+        outline_btn->setIconSize(QSize(kToolbarIconPx, kToolbarIconPx));
         outline_btn->setEnabled(false);
         outline_menu = new QMenu(outline_btn);
         outline_btn->setMenu(outline_menu);
@@ -1142,6 +974,7 @@ struct ArticleReader::Impl {
 
         top_chrome_layout->addLayout(toolbar_layout);
 
+        // Row 2: editorial title and metadata
         auto* header_layout = new QVBoxLayout();
         header_layout->setContentsMargins(2, 0, 2, 0);
         header_layout->setSpacing(3);
@@ -1149,10 +982,7 @@ struct ArticleReader::Impl {
         title_label = new QLabel(owner);
         title_label->setWordWrap(true);
         title_label->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        QFont title_font(fonts.sans_family);
-        title_font.setPixelSize(19);
-        title_font.setWeight(QFont::DemiBold);
-        title_label->setFont(title_font);
+        title_label->setProperty("role", QStringLiteral("title"));
         header_layout->addWidget(title_label);
 
         meta_label = new QLabel(owner);
@@ -1163,6 +993,32 @@ struct ArticleReader::Impl {
         header_layout->addWidget(meta_label);
 
         top_chrome_layout->addLayout(header_layout);
+
+        // Row 3: full-width Article | Connections segmented switcher
+        auto* view_switch_frame = new QFrame(owner);
+        view_switch_frame->setProperty("segmented", true);
+        auto* switch_layout = new QHBoxLayout(view_switch_frame);
+        switch_layout->setContentsMargins(0, 0, 0, 0);
+        switch_layout->setSpacing(2);
+
+        auto* view_group = new QButtonGroup(view_switch_frame);
+        view_group->setExclusive(true);
+
+        article_view_btn = new QPushButton(QStringLiteral("Article"), view_switch_frame);
+        article_view_btn->setProperty("segment", true);
+        article_view_btn->setCheckable(true);
+        article_view_btn->setChecked(true);
+
+        connections_view_btn = new QPushButton(QStringLiteral("Connections"), view_switch_frame);
+        connections_view_btn->setProperty("segment", true);
+        connections_view_btn->setCheckable(true);
+
+        view_group->addButton(article_view_btn);
+        view_group->addButton(connections_view_btn);
+        switch_layout->addWidget(article_view_btn, 1);
+        switch_layout->addWidget(connections_view_btn, 1);
+        top_chrome_layout->addWidget(view_switch_frame);
+
         root->addWidget(top_chrome);
 
         auto* header_divider = new QFrame(owner);

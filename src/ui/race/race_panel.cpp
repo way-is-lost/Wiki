@@ -241,12 +241,10 @@ struct RacePanel::Impl {
         auto* page = new QWidget(parent);
         auto* layout = new QVBoxLayout(page);
         layout->setContentsMargins(10, 10, 10, 10);
-        layout->setSpacing(10);
+        layout->setSpacing(8);
 
         auto* heading = new QLabel(QStringLiteral("Wikipedia Link Race"), page);
-        QFont heading_font(fonts.sans_family, 12);
-        heading_font.setWeight(QFont::DemiBold);
-        heading->setFont(heading_font);
+        heading->setProperty("role", QStringLiteral("heading"));
         layout->addWidget(heading);
 
         auto* desc = new QLabel(
@@ -257,8 +255,10 @@ struct RacePanel::Impl {
         desc->setProperty("secondary", true);
         layout->addWidget(desc);
 
+        layout->addSpacing(4);
+
         auto* seed_lbl = new QLabel(QStringLiteral("Seed"), page);
-        seed_lbl->setProperty("secondary", true);
+        seed_lbl->setProperty("caption", true);
         layout->addWidget(seed_lbl);
 
         auto* seed_row = new QHBoxLayout();
@@ -278,7 +278,7 @@ struct RacePanel::Impl {
         layout->addLayout(seed_row);
 
         auto* diff_lbl = new QLabel(QStringLiteral("Difficulty / Par"), page);
-        diff_lbl->setProperty("secondary", true);
+        diff_lbl->setProperty("caption", true);
         layout->addWidget(diff_lbl);
 
         difficulty_combo = new theme::ThemedComboBox(page);
@@ -289,6 +289,8 @@ struct RacePanel::Impl {
         }
         difficulty_combo->setCurrentIndex(1);
         layout->addWidget(difficulty_combo);
+
+        layout->addSpacing(4);
 
         start_btn = new QPushButton(QStringLiteral("Start Race"), page);
         start_btn->setProperty("accent", true);
@@ -306,10 +308,7 @@ struct RacePanel::Impl {
         layout->addWidget(divider);
 
         auto* rules_hdr = new QLabel(QStringLiteral("How It Works"), page);
-        QFont rules_font(fonts.sans_family, 10);
-        rules_font.setWeight(QFont::DemiBold);
-        rules_hdr->setFont(rules_font);
-        rules_hdr->setProperty("secondary", true);
+        rules_hdr->setProperty("caption", true);
         layout->addWidget(rules_hdr);
 
         auto* rules_body = new QLabel(
@@ -397,7 +396,7 @@ struct RacePanel::Impl {
         layout->addWidget(metrics_card);
 
         auto* trail_hdr = new QLabel(QStringLiteral("Visited Trail"), page);
-        trail_hdr->setProperty("secondary", true);
+        trail_hdr->setProperty("caption", true);
         layout->addWidget(trail_hdr);
 
         active_trail_list = new QListWidget(page);
@@ -466,7 +465,7 @@ struct RacePanel::Impl {
         player_box_layout->setContentsMargins(0, 0, 0, 0);
         player_box_layout->setSpacing(3);
         auto* player_hdr = new QLabel(QStringLiteral("Your Trail"), player_box);
-        player_hdr->setProperty("secondary", true);
+        player_hdr->setProperty("caption", true);
         post_player_list = new QListWidget(player_box);
         post_player_list->setAlternatingRowColors(true);
         post_player_list->setUniformItemSizes(true);
@@ -478,7 +477,7 @@ struct RacePanel::Impl {
         optimal_box_layout->setContentsMargins(0, 0, 0, 0);
         optimal_box_layout->setSpacing(3);
         auto* optimal_hdr = new QLabel(QStringLiteral("Optimal Shortest Path"), optimal_box);
-        optimal_hdr->setProperty("secondary", true);
+        optimal_hdr->setProperty("caption", true);
         post_optimal_list = new QListWidget(optimal_box);
         post_optimal_list->setAlternatingRowColors(true);
         post_optimal_list->setUniformItemSizes(true);

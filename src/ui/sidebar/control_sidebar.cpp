@@ -560,6 +560,12 @@ public:
             }
             return QVariant::fromValue(Qt::Alignment(Qt::AlignLeft | Qt::AlignVCenter));
         }
+        if (role == Qt::InitialSortOrderRole) {
+            if (section == kColInDegree || section == kColPageRank) {
+                return QVariant::fromValue(static_cast<int>(Qt::DescendingOrder));
+            }
+            return QVariant::fromValue(static_cast<int>(Qt::AscendingOrder));
+        }
         return {};
     }
 
@@ -852,6 +858,8 @@ struct ControlSidebar::Impl {
 
         leaderboard_header = new theme::ThemedHeaderView(Qt::Horizontal, leaderboard_view);
         leaderboard_view->setHorizontalHeader(leaderboard_header);
+        leaderboard_header->setSectionsClickable(true);
+        leaderboard_header->setHighlightSections(false);
         leaderboard_header->setStretchLastSection(false);
         leaderboard_header->setMinimumSectionSize(36);
         leaderboard_header->setSectionResizeMode(kColTitle, QHeaderView::Stretch);
@@ -1129,7 +1137,7 @@ struct ControlSidebar::Impl {
         sections.push_back(cat_sec);
         {
             auto* top_lbl = new QLabel(QStringLiteral("Top-Level Subject"), cat_sec->bodyWidget());
-            top_lbl->setProperty("secondary", true);
+            top_lbl->setProperty("caption", true);
             cat_sec->bodyLayout()->addWidget(top_lbl);
 
             primary_cat_combo = new theme::ThemedComboBox(cat_sec->bodyWidget());
@@ -1142,7 +1150,7 @@ struct ControlSidebar::Impl {
 
             auto* raw_lbl =
                 new QLabel(QStringLiteral("Raw SimpleWiki Category"), cat_sec->bodyWidget());
-            raw_lbl->setProperty("secondary", true);
+            raw_lbl->setProperty("caption", true);
             cat_sec->bodyLayout()->addWidget(raw_lbl);
 
             raw_cat_combo = new theme::ThemedComboBox(cat_sec->bodyWidget());

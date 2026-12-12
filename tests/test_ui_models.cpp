@@ -1055,6 +1055,35 @@ TEST_CASE("ControlSidebar unifies search/leaderboard stack, humanizes filters, a
     CHECK(leaderboard->model()->index(0, 2).data(Qt::DisplayRole).toString() ==
           QStringLiteral("20.00%"));
 
+    // Real mouse clicks on the custom ThemedHeaderView must trigger sorting.
+    sidebar.resize(360, 900);
+    sidebar.show();
+    QCoreApplication::processEvents();
+    QHeaderView* hdr = leaderboard->horizontalHeader();
+    REQUIRE(hdr != nullptr);
+    CHECK(hdr->sectionsClickable());
+    auto clickHeaderSection = [hdr](int section) {
+        const QPointF pos(
+            static_cast<double>(hdr->sectionViewportPosition(section)) +
+                static_cast<double>(hdr->sectionSize(section)) / 2.0,
+            static_cast<double>(hdr->height()) / 2.0);
+        const QPointF global_pos = hdr->viewport()->mapToGlobal(pos);
+        QMouseEvent press(
+            QEvent::MouseButtonPress, pos, global_pos, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent release(
+            QEvent::MouseButtonRelease, pos, global_pos, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(hdr->viewport(), &press);
+        QCoreApplication::sendEvent(hdr->viewport(), &release);
+        QCoreApplication::processEvents();
+    };
+    clickHeaderSection(1);
+    CHECK(hdr->sortIndicatorSection() == 1);
+    CHECK(hdr->sortIndicatorOrder() == Qt::DescendingOrder);
+    CHECK(leaderboard->model()->index(0, 1).data(Qt::DisplayRole).toString() == QStringLiteral("8"));
+    clickHeaderSection(1);
+    CHECK(hdr->sortIndicatorOrder() == Qt::AscendingOrder);
+    leaderboard->sortByColumn(1, Qt::DescendingOrder);
+
     auto* leaderboard_cat = leaderboard->parentWidget()->findChild<QComboBox*>();
     REQUIRE(leaderboard_cat != nullptr);
     const int sci_idx = leaderboard_cat->findData(3);
