@@ -271,7 +271,7 @@ struct MainWindow::Impl {
         prefs = settings::loadAppPreferences();
         computeFontDerivedMetrics();
 
-        owner->setWindowTitle(QStringLiteral("SimpleWiki Network Explorer"));
+        owner->setWindowTitle(QStringLiteral("Wiki"));
         owner->resize(1440, 900);
 
         buildToolbar();

@@ -1775,7 +1775,7 @@ void ArticleReader::showEmptyState() {
     if (impl_->store == nullptr || !impl_->store->isLoaded()) {
         impl_->title_label->setText(QStringLiteral("No Dataset Loaded"));
         impl_->current_raw_body_html = QStringLiteral(
-            "<h2>SimpleWiki Network Explorer</h2>"
+            "<h2>Wiki</h2>"
             "<p>No processed dataset is loaded yet. Open a directory containing "
             "<code>graph.bin</code>, <code>layout.bin</code>, and <code>articles.db</code> "
             "from Settings or launch with <code>--data-dir &lt;path&gt;</code>.</p>");

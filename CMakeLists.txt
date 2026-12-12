@@ -348,6 +348,9 @@ if(TARGET wiki_storage AND TARGET wiki_theme AND EXISTS "${CMAKE_CURRENT_SOURCE_
 
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/main.cpp")
         add_executable(wiki_app src/ui/main.cpp)
+        if(WIN32)
+            target_sources(wiki_app PRIVATE resources/app_icon.rc)
+        endif()
         target_link_libraries(wiki_app PRIVATE wiki_ui_components wiki_warnings)
         wiki_deploy_runtime_deps(wiki_app TRUE)
     endif()

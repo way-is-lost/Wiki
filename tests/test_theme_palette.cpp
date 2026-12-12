@@ -633,3 +633,20 @@ TEST_CASE("IconLoader loads and tints all 29 bundled Lucide SVG icons", "[theme]
     CHECK(wiki::ui::theme::IconLoader::tintedIcon("panel-left", warm_tint, 0).isNull());
     CHECK(wiki::ui::theme::IconLoader::tintedIcon("panel-left", QColor(), 16).isNull());
 }
+
+TEST_CASE("Application logo icon renders multi-resolution pixmaps", "[theme][icons]") {
+    ensureOffscreenGuiApp();
+
+    REQUIRE(wiki::ui::theme::IconLoader::hasIcon("app-logo"));
+    const QIcon logo = wiki::ui::theme::IconLoader::appIcon("app-logo");
+    REQUIRE_FALSE(logo.isNull());
+
+    for (const int sz : {16, 32, 64, 128, 256}) {
+        const QPixmap pm = logo.pixmap(QSize(sz, sz));
+        CHECK_FALSE(pm.isNull());
+        CHECK(pm.size() == QSize(sz, sz));
+    }
+
+    CHECK(wiki::ui::theme::IconLoader::appIcon("nonexistent-logo").isNull());
+    CHECK(wiki::ui::theme::IconLoader::appIcon("../icons/app-logo").isNull());
+}

@@ -12,6 +12,7 @@
 #include <QtResource>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <mutex>
 #include <string_view>
@@ -109,6 +110,29 @@ QIcon IconLoader::tintedIcon(std::string_view icon_name, const QColor& color, in
     QIcon icon;
     icon.addPixmap(renderSvgPixmap(renderer, clamped_px, 1.0));
     icon.addPixmap(renderSvgPixmap(renderer, clamped_px, 2.0));
+    return icon;
+}
+
+QIcon IconLoader::appIcon(std::string_view icon_name) {
+    initBundledIconResourcesOnce();
+    if (qobject_cast<QGuiApplication*>(QCoreApplication::instance()) == nullptr) {
+        return {};
+    }
+    const QString path = makeIconResourcePath(icon_name);
+    if (path.isEmpty()) {
+        return {};
+    }
+
+    QSvgRenderer renderer(path);
+    if (!renderer.isValid()) {
+        return {};
+    }
+
+    constexpr std::array<int, 7> kIconSizes = {16, 24, 32, 48, 64, 128, 256};
+    QIcon icon;
+    for (const int size_px : kIconSizes) {
+        icon.addPixmap(renderSvgPixmap(renderer, size_px, 1.0));
+    }
     return icon;
 }
 

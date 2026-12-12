@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1080" width="512" height="512">
+  <title>Wiki Logo</title>
+
+  <!-- Background: Rounded Square -->
+  <g id="background">
+    <rect x="9" y="9" width="1062" height="1062" rx="130" ry="130" fill="#000000"/>
+  </g>
+
+  <!-- Connecting Bars (Two Congruent V Strokes) -->
+  <g id="connectors" fill="none" stroke="#FFEEDD" stroke-width="26" stroke-linecap="round" stroke-linejoin="round">
+    <polyline id="left-v" points="196,315 418,765 640,315"/>
+    <polyline id="right-v" points="440,315 662,765 884,315"/>
+  </g>
+
+  <!-- Nodes (Six Colored Circles) -->
+  <g id="nodes">
+    <circle id="node-magenta" cx="196" cy="315" r="65" fill="#B82364"/>
+    <circle id="node-teal"    cx="440" cy="315" r="65" fill="#099A6F"/>
+    <circle id="node-purple"  cx="640" cy="315" r="65" fill="#872198"/>
+    <circle id="node-blue"    cx="884" cy="315" r="65" fill="#166E9F"/>
+    <circle id="node-red"     cx="418" cy="765" r="65" fill="#DD243D"/>
+    <circle id="node-green"   cx="662" cy="765" r="65" fill="#00BB4B"/>
+  </g>
+</svg>

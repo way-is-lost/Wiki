@@ -1,5 +1,6 @@
 <RCC>
     <qresource prefix="/icons">
+        <file alias="app-logo.svg">icons/app-logo.svg</file>
         <file alias="panel-left.svg">icons/panel-left.svg</file>
         <file alias="panel-right.svg">icons/panel-right.svg</file>
         <file alias="folder-open.svg">icons/folder-open.svg</file>

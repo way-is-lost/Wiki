@@ -1,5 +1,6 @@
 #include "ui/main_window.hpp"
 #include "ui/theme/font_loader.hpp"
+#include "ui/theme/icon_loader.hpp"
 
 #include <QApplication>
 #include <QCommandLineOption>
@@ -60,9 +61,10 @@ int main(int argc, char* argv[]) {
     QApplication::setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
     QApplication::setEffectEnabled(Qt::UI_AnimateCombo, false);
     QApplication::setEffectEnabled(Qt::UI_FadeMenu, false);
-    QApplication::setApplicationName(QStringLiteral("SimpleWiki Network Explorer"));
+    QApplication::setApplicationName(QStringLiteral("Wiki"));
     QApplication::setOrganizationName(QStringLiteral("WikiExplorer"));
     QApplication::setApplicationVersion(QStringLiteral("0.1.0"));
+    QApplication::setWindowIcon(wiki::ui::theme::IconLoader::appIcon("app-logo"));
 
     auto fonts = wiki::ui::theme::FontLoader::loadBundledFonts();
     if (!fonts) {
@@ -72,7 +74,7 @@ int main(int argc, char* argv[]) {
     QApplication::setFont(QFont(fonts->sans_family, 10));
 
     QCommandLineParser parser;
-    parser.setApplicationDescription(QStringLiteral("SimpleWiki Network Explorer"));
+    parser.setApplicationDescription(QStringLiteral("Wiki"));
     parser.addHelpOption();
     parser.addVersionOption();
 
