@@ -4,6 +4,7 @@ build/
 compile_commands.json
 CMakeUserPresets.json
 .vs/
+.github/
 
 # Raw & processed Wikipedia datasets (large local artifacts)
 data/raw/
